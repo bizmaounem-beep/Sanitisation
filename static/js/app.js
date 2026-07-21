@@ -101,16 +101,22 @@ const App = {
     async handleUpdateProfile(e) {
         e.preventDefault();
         const name = document.getElementById('profile-name').value;
+        const username = document.getElementById('profile-username').value.trim();
         const password = document.getElementById('profile-password').value;
         const confirmPassword = document.getElementById('profile-confirm-password').value;
         const profile_image = document.getElementById('profile-photo-data').value;
+
+        if (!username) {
+            this.showToast("Username cannot be empty", "error");
+            return;
+        }
 
         if (password && password !== confirmPassword) {
             this.showToast(i18n.t('password_confirm_error'), 'error');
             return;
         }
 
-        const payload = { name };
+        const payload = { name, username };
         if (password) payload.password = password;
         if (profile_image) payload.profile_image = profile_image;
 
@@ -619,7 +625,7 @@ const App = {
                         </div>
                         <div class="form-group">
                             <label data-i18n="username">Username</label>
-                            <input type="text" id="profile-username" class="form-control" readonly style="opacity:0.7;">
+                            <input type="text" id="profile-username" class="form-control" required>
                         </div>
                         <div class="form-group">
                             <label data-i18n="password">New Password (leave blank to keep current)</label>

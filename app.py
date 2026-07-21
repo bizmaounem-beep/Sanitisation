@@ -742,6 +742,7 @@ def update_profile():
         
     data = request.json or {}
     name = data.get('name')
+    username = data.get('username')
     password = data.get('password')
     profile_image_b64 = data.get('profile_image')
     
@@ -751,25 +752,35 @@ def update_profile():
         return jsonify({'message': 'User not found'}), 404
         
     updated_name = name if name else db_user['name']
+    updated_username = username.strip() if username else db_user['username']
     updated_profile_image = db_user['profile_image']
     
+    if not updated_username:
+        return jsonify({'message': 'Username cannot be empty'}), 400
+        
+    # Check if username is already taken by another user
+    if updated_username.lower() != db_user['username'].lower():
+        existing = db.execute("SELECT id FROM users WHERE LOWER(username) = LOWER(?) AND id != ?", (updated_username, user['id'])).fetchone()
+        if existing:
+            return jsonify({'message': 'Username is already taken'}), 400
+            
     if profile_image_b64:
         updated_profile_image = save_base64_image(profile_image_b64, 'profile_avatar')
         
     if password:
         hashed_pwd = generate_password_hash(password)
-        db.execute("UPDATE users SET name = ?, password = ?, profile_image = ? WHERE id = ?",
-                   (updated_name, hashed_pwd, updated_profile_image, user['id']))
+        db.execute("UPDATE users SET username = ?, name = ?, password = ?, profile_image = ? WHERE id = ?",
+                   (updated_username, updated_name, hashed_pwd, updated_profile_image, user['id']))
     else:
-        db.execute("UPDATE users SET name = ?, profile_image = ? WHERE id = ?",
-                   (updated_name, updated_profile_image, user['id']))
+        db.execute("UPDATE users SET username = ?, name = ?, profile_image = ? WHERE id = ?",
+                   (updated_username, updated_name, updated_profile_image, user['id']))
                    
     db.commit()
     
     # Update active sessions
     updated_user_data = {
         'id': user['id'],
-        'username': user['username'],
+        'username': updated_username,
         'name': updated_name,
         'role': user['role'],
         'language': user['language'],
@@ -779,8 +790,11 @@ def update_profile():
     for token, session in ACTIVE_SESSIONS.items():
         if session['user']['id'] == user['id']:
             session['user'] = updated_user_data
+            db.execute("UPDATE sessions SET user_json = ? WHERE token = ?", (json.dumps(updated_user_data), token))
             
-    log_audit(user['id'], user['username'], user['role'], 'UPDATE_PROFILE', f"Updated their own profile details")
+    db.commit()
+            
+    log_audit(user['id'], updated_username, user['role'], 'UPDATE_PROFILE', f"Updated their own profile details")
     
     return jsonify({'message': 'Profile updated successfully', 'user': updated_user_data})
 

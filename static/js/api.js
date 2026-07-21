@@ -342,6 +342,7 @@ const API = {
             const user = this.getCurrentUser();
             if (user) {
                 user.name = data.user.name;
+                user.username = data.user.username;
                 user.profile_image = data.user.profile_image;
                 localStorage.setItem('sms_user', JSON.stringify(user));
             }
