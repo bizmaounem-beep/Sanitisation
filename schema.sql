@@ -8,7 +8,6 @@ CREATE TABLE IF NOT EXISTS users (
     password TEXT NOT NULL,
     name TEXT NOT NULL,
     role TEXT NOT NULL, -- 'coordinator', 'supervisor', 'worker', 'validator'
-    personal_code TEXT UNIQUE,
     is_approved INTEGER DEFAULT 1,
     is_active INTEGER DEFAULT 1,
     language TEXT DEFAULT 'en',
@@ -158,11 +157,11 @@ CREATE INDEX IF NOT EXISTS idx_inventory_logs_item ON inventory_logs(item_id);
 -- or app.py will automatically hash it if it's plaintext on first boot. We will insert plain text and let app.py handle it,
 -- or seed it using a simple sha256 or bcrypt. Let's seed plain 'admin'/'admin' and let app.py's login route handle checking it, 
 -- or auto-hash it in Python.
-INSERT OR IGNORE INTO users (username, password, name, role, personal_code, is_approved, language) VALUES
-('Admin', 'Admin2026', 'Sanitation Coordinator', 'coordinator', '0000', 1, 'en'),
-('supervisor1', 'password', 'Sarah Supervisor', 'supervisor', '1111', 1, 'en'),
-('worker1', 'password', 'Waleed Worker', 'worker', '2222', 1, 'en'),
-('validator1', 'password', 'Victor Validator', 'validator', '3333', 1, 'en');
+INSERT OR IGNORE INTO users (username, password, name, role, is_approved, language) VALUES
+('Admin', 'Admin2026', 'Sanitation Coordinator', 'coordinator', 1, 'en'),
+('supervisor1', 'password', 'Sarah Supervisor', 'supervisor', 1, 'en'),
+('worker1', 'password', 'Waleed Worker', 'worker', 1, 'en'),
+('validator1', 'password', 'Victor Validator', 'validator', 1, 'en');
 
 -- Seed Inventory
 INSERT OR IGNORE INTO inventory (name, category, stock, min_stock, unit) VALUES
@@ -185,7 +184,7 @@ INSERT OR IGNORE INTO protocols (name, description, steps, estimated_duration, n
  '["Préparer les équipements de protection individuelle (EPI)", "Essuyer les surfaces des machines avec un chiffon en microfibre", "Vaporiser abondamment l''alcool à 70% sur tous les points de contact", "Laisser sécher à l''air pendant 5 minutes", "Enregistrer la complétion et les photos"]',
  'التعقيم اليومي بالكحول',
  'التعقيم اليومي القياسي للآلات ونقاط التلامس باستخدام الكحول بنسبة 70٪.',
- '["تجهيز معدات الحماية الشخصية", "مسح أسطح الآلة بقطعة قماش من الألياف الدقيقة لإزالة الغبار", "رش الكحول 70٪ بشكل كامل على جميع نقاط التلامس", "السماح بالتجفيف بالهواء لمدة 5 دقائق", "تسجيل الإكمال والصور"]"),
+ '["تجهيز معدات الحماية الشخصية", "مسح أسطح الآلة بقطعة قماش من الألياف الدقيقة لإزالة الغبار", "رش الكحول 70٪ بشكل كامل على جميع نقاط التلامس", "السماح بالتجفيف بالهواء لمدة 5 دقائق", "تسجيل الإكمال والصور"]'),
 ('Weekly Deep Cleaning',
  'Complete washdown of production lines, including foam detergent and sanitizer rinse.',
  '["Lockout/Tagout the machine electrical panel", "Pre-rinse with warm water", "Apply industrial foaming detergent", "Scrub surfaces with heavy-duty brushes", "Rinse detergent thoroughly with clean water", "Inspect for organic residue", "Spray disinfectant and let sit for 10 minutes", "Final rinse with sanitised water", "Remove lockout/tagout and dry"]',

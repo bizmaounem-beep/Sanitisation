@@ -77,9 +77,13 @@ def close_connection(exception):
 
 def init_db():
     """Initializes the database using schema.sql and auto-hashes seed passwords."""
-    if not os.path.exists(DATABASE):
-        with app.app_context():
-            db = get_db()
+    with app.app_context():
+        db = get_db()
+        cursor = db.cursor()
+        cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='users'")
+        users_table_exists = cursor.fetchone()
+        
+        if not users_table_exists:
             with app.open_resource('schema.sql', mode='r', encoding='utf-8') as f:
                 db.cursor().executescript(f.read())
             
@@ -95,11 +99,8 @@ def init_db():
                     cursor.execute("UPDATE users SET password = ? WHERE id = ?", (hashed, user_id))
             db.commit()
             print("Database initialized and passwords auto-hashed.")
-    else:
-        # Run automatic migration if profile_image column doesn't exist
-        with app.app_context():
-            db = get_db()
-            cursor = db.cursor()
+        else:
+            # Run automatic migration if profile_image column doesn't exist
             cursor.execute("PRAGMA table_info(users)")
             columns = [col[1] for col in cursor.fetchall()]
             if 'profile_image' not in columns:
@@ -492,7 +493,6 @@ def auth_register():
     password = data.get('password')
     name = data.get('name')
     role = data.get('role')
-    personal_code = data.get('personal_code')
     
     if not username or not password or not name or not role:
         return jsonify({'message': 'Missing required registration fields'}), 400
@@ -502,18 +502,13 @@ def auth_register():
     if existing:
         return jsonify({'message': 'Username already exists'}), 400
         
-    if personal_code:
-        existing_code = db.execute("SELECT id FROM users WHERE personal_code = ?", (personal_code,)).fetchone()
-        if existing_code:
-            return jsonify({'message': 'Personal code already in use'}), 400
-            
     is_approved = 0 if role == 'supervisor' else 1
     hashed_pwd = generate_password_hash(password)
     
     cursor = db.cursor()
     cursor.execute(
-        "INSERT INTO users (username, password, name, role, personal_code, is_approved) VALUES (?, ?, ?, ?, ?, ?)",
-        (username, hashed_pwd, name, role, personal_code or None, is_approved)
+        "INSERT INTO users (username, password, name, role, is_approved) VALUES (?, ?, ?, ?, ?)",
+        (username, hashed_pwd, name, role, is_approved)
     )
     new_user_id = cursor.lastrowid
     log_audit(new_user_id, username, role, 'REGISTER', f"Registered as {role} (approved: {is_approved})")
@@ -618,7 +613,7 @@ def users_list_create():
     current_user = get_current_user()
     
     if request.method == 'GET':
-        rows = db.execute("SELECT id, username, name, role, personal_code, is_approved, is_active, profile_image, reset_requested, created_at FROM users").fetchall()
+        rows = db.execute("SELECT id, username, name, role, is_approved, is_active, profile_image, reset_requested, created_at FROM users").fetchall()
         return jsonify([dict(r) for r in rows])
         
     # POST
@@ -627,7 +622,6 @@ def users_list_create():
     password = data.get('password')
     name = data.get('name')
     role = data.get('role')
-    personal_code = data.get('personal_code')
     
     if not username or not password or not name or not role:
         return jsonify({'message': 'Missing required user fields'}), 400
@@ -638,8 +632,8 @@ def users_list_create():
         
     hashed_pwd = generate_password_hash(password)
     db.execute(
-        "INSERT INTO users (username, password, name, role, personal_code, is_approved) VALUES (?, ?, ?, ?, ?, 1)",
-        (username, hashed_pwd, name, role, personal_code or None)
+        "INSERT INTO users (username, password, name, role, is_approved) VALUES (?, ?, ?, ?, 1)",
+        (username, hashed_pwd, name, role)
     )
     log_audit(current_user['id'], current_user['username'], current_user['role'], 'CREATE_USER', f"Created user {username} ({role})")
     db.commit()
@@ -660,7 +654,6 @@ def users_update_delete(user_id):
         name = data.get('name', user['name'])
         username = data.get('username')
         role = data.get('role', user['role'])
-        personal_code = data.get('personal_code', user['personal_code'])
         is_active = data.get('is_active', user['is_active'])
         password = data.get('password')
         profile_image_b64 = data.get('profile_image')
@@ -681,11 +674,11 @@ def users_update_delete(user_id):
             
         if password:
             hashed_pwd = generate_password_hash(password)
-            db.execute("UPDATE users SET username=?, name=?, role=?, personal_code=?, is_active=?, password=?, profile_image=? WHERE id=?", 
-                       (updated_username, name, role, personal_code or None, is_active, hashed_pwd, profile_image_fn, user_id))
+            db.execute("UPDATE users SET username=?, name=?, role=?, is_active=?, password=?, profile_image=? WHERE id=?", 
+                       (updated_username, name, role, is_active, hashed_pwd, profile_image_fn, user_id))
         else:
-            db.execute("UPDATE users SET username=?, name=?, role=?, personal_code=?, is_active=?, profile_image=? WHERE id=?", 
-                       (updated_username, name, role, personal_code or None, is_active, profile_image_fn, user_id))
+            db.execute("UPDATE users SET username=?, name=?, role=?, is_active=?, profile_image=? WHERE id=?", 
+                       (updated_username, name, role, is_active, profile_image_fn, user_id))
         db.commit()
         
         # Update active sessions if any exist for the modified user

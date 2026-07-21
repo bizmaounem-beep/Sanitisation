@@ -1176,10 +1176,7 @@ const App = {
                                 <option value="validator" data-i18n="validator">Maintenance Representative</option>
                             </select>
                         </div>
-                        <div class="form-group">
-                            <label data-i18n="personal_code">Personal PIN (4 digits for Workers)</label>
-                            <input type="text" id="user-code" class="form-control" placeholder="Optional code">
-                        </div>
+
                         <div style="display:flex; gap:12px;">
                             <button type="submit" class="btn btn-primary" style="flex:1;" data-i18n="btn_add">Add User</button>
                             <button type="button" class="btn btn-secondary" style="flex:0 0 auto;" onclick="App.toggleAddUserPanel()">Cancel</button>
@@ -1235,10 +1232,7 @@ const App = {
                                 <option value="validator" data-i18n="validator">Maintenance Representative</option>
                             </select>
                         </div>
-                        <div class="form-group">
-                            <label data-i18n="personal_code">Personal PIN (4 digits for Workers)</label>
-                            <input type="text" id="edit-user-code" class="form-control" placeholder="Optional PIN code">
-                        </div>
+
                         <div class="form-group">
                             <label data-i18n="profile_image">Profile Picture</label>
                             <div style="display:flex; gap:16px; align-items:center;">
@@ -1267,7 +1261,7 @@ const App = {
                             ${this.renderAvatar(u, 'avatar-sm')}
                             <div style="display:flex; flex-direction:column;">
                                 <div style="font-weight:600;">${u.name}</div>
-                                <div style="font-size:12px; color:var(--text-secondary);">@${u.username} ${u.personal_code ? `(PIN: ${u.personal_code})` : ''}</div>
+                                <div style="font-size:12px; color:var(--text-secondary);">@${u.username}</div>
                             </div>
                         </div>
                     </td>
@@ -1476,10 +1470,9 @@ const App = {
         const username = document.getElementById('user-username').value;
         const password = document.getElementById('user-password').value;
         const role = document.getElementById('user-role').value;
-        const personal_code = document.getElementById('user-code').value;
 
         try {
-            await API.createUser({ name, username, password, role, personal_code });
+            await API.createUser({ name, username, password, role });
             this.showToast("User account created successfully");
             this.renderUsersView();
         } catch (err) {
@@ -1496,7 +1489,7 @@ const App = {
         document.getElementById('edit-user-username').value = user.username;
         document.getElementById('edit-user-password').value = '';
         document.getElementById('edit-user-role').value = user.role;
-        document.getElementById('edit-user-code').value = user.personal_code || '';
+
         document.getElementById('edit-user-photo-data').value = '';
         document.getElementById('edit-user-avatar-container').innerHTML = this.renderAvatar(user, 'avatar-lg');
 
@@ -1511,7 +1504,6 @@ const App = {
         const username = document.getElementById('edit-user-username').value.trim();
         const password = document.getElementById('edit-user-password').value;
         const role = document.getElementById('edit-user-role').value;
-        const personal_code = document.getElementById('edit-user-code').value;
         const profile_image = document.getElementById('edit-user-photo-data').value;
 
         if (!username) {
@@ -1519,7 +1511,7 @@ const App = {
             return;
         }
 
-        const payload = { name, username, role, personal_code };
+        const payload = { name, username, role };
         if (password) {
             payload.password = password;
         }
