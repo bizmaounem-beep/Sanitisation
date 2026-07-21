@@ -16,7 +16,7 @@ CREATE TABLE IF NOT EXISTS users (
     reset_code TEXT,
     reset_code_expires DATETIME,
     reset_requested INTEGER DEFAULT 0,
-    failed_login_attempts INTEGER DEFAULT 0,
+    failed_attempts INTEGER DEFAULT 0,
     locked_until TEXT,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
@@ -150,14 +150,14 @@ CREATE INDEX IF NOT EXISTS idx_inventory_logs_item ON inventory_logs(item_id);
 -- or app.py will automatically hash it if it's plaintext on first boot. We will insert plain text and let app.py handle it,
 -- or seed it using a simple sha256 or bcrypt. Let's seed plain 'admin'/'admin' and let app.py's login route handle checking it, 
 -- or auto-hash it in Python.
-INSERT INTO users (username, password, name, role, personal_code, is_approved, language) VALUES
+INSERT OR IGNORE INTO users (username, password, name, role, personal_code, is_approved, language) VALUES
 ('Admin', 'Admin2026', 'Sanitation Coordinator', 'coordinator', '0000', 1, 'en'),
 ('supervisor1', 'password', 'Sarah Supervisor', 'supervisor', '1111', 1, 'en'),
 ('worker1', 'password', 'Waleed Worker', 'worker', '2222', 1, 'en'),
 ('validator1', 'password', 'Victor Validator', 'validator', '3333', 1, 'en');
 
 -- Seed Inventory
-INSERT INTO inventory (name, category, stock, min_stock, unit) VALUES
+INSERT OR IGNORE INTO inventory (name, category, stock, min_stock, unit) VALUES
 ('Alcohol Sanitizer 70%', 'chemical', 120.0, 30.0, 'L'),
 ('Industrial Detergent', 'chemical', 80.0, 20.0, 'L'),
 ('Broad-Spectrum Disinfectant', 'chemical', 60.0, 15.0, 'L'),
@@ -167,18 +167,18 @@ INSERT INTO inventory (name, category, stock, min_stock, unit) VALUES
 ('Pressure Spray Bottle', 'equipment', 8.0, 2.0, 'units');
 
 -- Seed Protocols
-INSERT INTO protocols (name, description, steps, estimated_duration) VALUES
+INSERT OR IGNORE INTO protocols (name, description, steps, estimated_duration) VALUES
 ('Daily Alcohol Sanitization', 'Standard daily sanitization of machines and touch points using 70% alcohol.', '["Prepare personal protective equipment (PPE)", "Wipe machine surfaces with microfiber cloth to remove dust", "Spray 70% alcohol thoroughly on all touch points", "Allow to air dry for 5 minutes", "Log completion and photos"]', 15),
 ('Weekly Deep Cleaning', 'Complete washdown of production lines, including foam detergent and sanitizer rinse.', '["Lockout/Tagout the machine electrical panel", "Pre-rinse with warm water", "Apply industrial foaming detergent", "Scrub surfaces with heavy-duty brushes", "Rinse detergent thoroughly with clean water", "Inspect for organic residue", "Spray disinfectant and let sit for 10 minutes", "Final rinse with sanitised water", "Remove lockout/tagout and dry"]', 90);
 
 -- Seed Protocol Requirements
 -- Daily Alcohol Sanitization requires: 0.5 L of Alcohol (item 1), 1 Microfiber Cloth (item 5)
-INSERT INTO protocol_requirements (protocol_id, item_id, quantity_required) VALUES
+INSERT OR IGNORE INTO protocol_requirements (protocol_id, item_id, quantity_required) VALUES
 (1, 1, 0.5),
 (1, 5, 1.0);
 
 -- Weekly Deep Cleaning requires: 2 L of Detergent (item 2), 1 L of Disinfectant (item 3), 3 Microfiber Cloths (item 5), 1 Heavy-Duty Brush (item 6)
-INSERT INTO protocol_requirements (protocol_id, item_id, quantity_required) VALUES
+INSERT OR IGNORE INTO protocol_requirements (protocol_id, item_id, quantity_required) VALUES
 (2, 2, 2.0),
 (2, 3, 1.0),
 (2, 5, 3.0),
@@ -186,25 +186,25 @@ INSERT INTO protocol_requirements (protocol_id, item_id, quantity_required) VALU
 
 -- Seed Facility Hierarchy (Facility -> Station -> Area -> Machine -> Production Line)
 -- Facility
-INSERT INTO facility_nodes (id, parent_id, type, name, description, status, assigned_protocol_id) VALUES
+INSERT OR IGNORE INTO facility_nodes (id, parent_id, type, name, description, status, assigned_protocol_id) VALUES
 (1, NULL, 'facility', 'Main Industrial Complex', 'Primary manufacturing facility', 'active', NULL);
 
 -- Stations (Station A, Station B)
-INSERT INTO facility_nodes (id, parent_id, type, name, description, status, assigned_protocol_id) VALUES
+INSERT OR IGNORE INTO facility_nodes (id, parent_id, type, name, description, status, assigned_protocol_id) VALUES
 (2, 1, 'station', 'Station A (Grading & Sorting)', 'Inbound raw material processing station', 'active', NULL),
 (3, 1, 'station', 'Station B (Packaging & Packing)', 'Outbound product packaging station', 'active', NULL);
 
 -- Areas (Grading Area, Packing Area)
-INSERT INTO facility_nodes (id, parent_id, type, name, description, status, assigned_protocol_id) VALUES
+INSERT OR IGNORE INTO facility_nodes (id, parent_id, type, name, description, status, assigned_protocol_id) VALUES
 (4, 2, 'area', 'Grading Area', 'Material sorting and grading zone', 'active', NULL),
 (5, 3, 'area', 'Packing Area', 'Secondary packing and palletizing zone', 'active', NULL);
 
 -- Machines in Grading Area
-INSERT INTO facility_nodes (id, parent_id, type, name, description, status, assigned_protocol_id) VALUES
+INSERT OR IGNORE INTO facility_nodes (id, parent_id, type, name, description, status, assigned_protocol_id) VALUES
 (6, 4, 'machine', 'Grading Machine 01', 'High-speed optical grader', 'active', 1),
 (7, 4, 'machine', 'Sorter Machine 02', 'Vibratory size sorter', 'active', 1);
 
 -- Lines in Packing Area
-INSERT INTO facility_nodes (id, parent_id, type, name, description, status, assigned_protocol_id) VALUES
+INSERT OR IGNORE INTO facility_nodes (id, parent_id, type, name, description, status, assigned_protocol_id) VALUES
 (8, 5, 'line', 'Packing Line 01', 'Primary retail box packing line', 'active', 2),
 (9, 5, 'line', 'Packing Line 02', 'Bulk export pack line', 'active', 2);

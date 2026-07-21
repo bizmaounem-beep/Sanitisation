@@ -130,11 +130,21 @@ def init_db():
                     print("Migration: Added reset_requested column to users table.")
                 except Exception as e:
                     print(f"Migration error: {e}", file=sys.stderr)
-            if 'failed_login_attempts' not in columns:
+            if 'failed_login_attempts' in columns and 'failed_attempts' not in columns:
                 try:
-                    cursor.execute("ALTER TABLE users ADD COLUMN failed_login_attempts INTEGER DEFAULT 0")
+                    # SQLite does not support RENAME COLUMN before v3.25; use ADD + UPDATE + leave old
+                    # For broad compatibility we add the new column and copy data
+                    cursor.execute("ALTER TABLE users ADD COLUMN failed_attempts INTEGER DEFAULT 0")
+                    cursor.execute("UPDATE users SET failed_attempts = failed_login_attempts")
                     db.commit()
-                    print("Migration: Added failed_login_attempts column to users table.")
+                    print("Migration: Renamed failed_login_attempts -> failed_attempts (copy strategy).")
+                except Exception as e:
+                    print(f"Migration error (failed_attempts rename): {e}", file=sys.stderr)
+            elif 'failed_attempts' not in columns:
+                try:
+                    cursor.execute("ALTER TABLE users ADD COLUMN failed_attempts INTEGER DEFAULT 0")
+                    db.commit()
+                    print("Migration: Added failed_attempts column to users table.")
                 except Exception as e:
                     print(f"Migration error: {e}", file=sys.stderr)
             if 'locked_until' not in columns:
@@ -327,35 +337,82 @@ def serve_uploads(filename):
 
 # --- Auth API ---
 @app.route('/api/auth/login', methods=['POST'])
-@limiter.limit('5 per minute')
+@limiter.limit('10 per minute')
 def auth_login():
+    """Authenticate a user with enhanced security:
+    - Case-insensitive, trimmed username/password
+    - Explicit 'Username not found' vs 'Wrong password' errors
+    - 5-minute auto-expiring lockout after 5 failed attempts
+    - MM:SS countdown in lockout message
+    - Auto-unlock when lockout timer has naturally expired
+    - Resets failed_attempts to 0 on successful login
+    """
     data = request.json or {}
-    username = data.get('username')
-    password = data.get('password')
+    username = (data.get('username') or '').strip()
+    password = (data.get('password') or '').strip()
 
     if not username or not password:
-        return jsonify({'message': 'Missing username or password'}), 400
+        return jsonify({'message': 'Missing username or password.'}), 400
 
     db = get_db()
-    user = db.execute("SELECT * FROM users WHERE username = ? AND is_active = 1", (username,)).fetchone()
 
-    if user and user['locked_until']:
+    # --- Step 1: Case-insensitive username lookup ---
+    user = db.execute(
+        "SELECT * FROM users WHERE LOWER(username) = LOWER(?) AND is_active = 1",
+        (username,)
+    ).fetchone()
+
+    # --- Step 2: Username not found ---
+    if not user:
+        logger.warning('Login attempt for unknown username: %s', username)
+        return jsonify({'message': 'Username not found.'}), 401
+
+    now = datetime.datetime.now()
+
+    # --- Step 3: Check if account is locked ---
+    if user['locked_until']:
         try:
             locked_until_dt = datetime.datetime.strptime(user['locked_until'], '%Y-%m-%d %H:%M:%S')
-            if datetime.datetime.now() < locked_until_dt:
-                logger.warning('Blocked login attempt for locked account: %s', username)
-                return jsonify({'message': 'Account temporarily locked due to too many failed login attempts. Please try again later.'}), 403
-        except Exception:
-            pass
+            if now < locked_until_dt:
+                # Still locked — calculate remaining time and return countdown
+                remaining_seconds = int((locked_until_dt - now).total_seconds())
+                mins, secs = divmod(remaining_seconds, 60)
+                countdown = f"{mins:02d}:{secs:02d}"
+                logger.warning('Blocked login attempt for locked account: %s (%s remaining)', username, countdown)
+                return jsonify({
+                    'message': f'Account temporarily locked due to multiple failed attempts. Please try again in {countdown} minutes.',
+                    'locked': True,
+                    'seconds_remaining': remaining_seconds
+                }), 403
+            else:
+                # Lockout has naturally expired — auto-unlock and reset
+                logger.info('Lockout expired for %s — auto-unlocking.', username)
+                db.execute(
+                    "UPDATE users SET failed_attempts = 0, locked_until = NULL WHERE id = ?",
+                    (user['id'],)
+                )
+                db.commit()
+                # Re-fetch fresh user row after reset
+                user = db.execute(
+                    "SELECT * FROM users WHERE id = ?", (user['id'],)
+                ).fetchone()
+        except (ValueError, TypeError):
+            # Malformed locked_until — clear it defensively
+            db.execute("UPDATE users SET locked_until = NULL WHERE id = ?", (user['id'],))
+            db.commit()
 
-    if user and check_password_hash(user['password'], password):
-        if not user['is_approved']:
-            logger.warning('Login attempt for unapproved account: %s', username)
-            return jsonify({'message': 'Account pending coordinator approval'}), 403
+    # --- Step 4: Check approval status ---
+    if not user['is_approved']:
+        logger.warning('Login attempt for unapproved account: %s', username)
+        return jsonify({'message': 'Account pending coordinator approval.'}), 403
 
-        # Success: reset attempts
-        db.execute("UPDATE users SET failed_login_attempts = 0, locked_until = NULL WHERE id = ?", (user['id'],))
-        db.commit()
+    # --- Step 5: Verify password ---
+    if check_password_hash(user['password'], password):
+        # SUCCESS — reset failed_attempts and create session
+        db.execute(
+            "UPDATE users SET failed_attempts = 0, locked_until = NULL WHERE id = ?",
+            (user['id'],)
+        )
 
         token = generate_secure_token()
         user_data = {
@@ -368,32 +425,48 @@ def auth_login():
         }
         sess = make_session(user_data)
         ACTIVE_SESSIONS[token] = sess
-        # Persist session to DB so it survives server restarts
         now_str = sess['created_at'].strftime('%Y-%m-%d %H:%M:%S')
         db.execute(
             "INSERT OR REPLACE INTO sessions (token, user_json, last_activity, created_at) VALUES (?, ?, ?, ?)",
             (token, json.dumps(user_data), now_str, now_str)
         )
-        logger.info('Successful login: %s (%s)', username, user['role'])
+        logger.info('Successful login: %s (%s)', user['username'], user['role'])
         log_audit(user['id'], user['username'], user['role'], 'LOGIN', 'Standard user login')
         db.commit()
         return jsonify({'user': user_data, 'token': token})
 
+    # --- Step 6: Wrong password — increment failed_attempts ---
+    current_attempts = (user['failed_attempts'] or 0) + 1
+    MAX_ATTEMPTS = 5
+    LOCKOUT_MINUTES = 5
 
-    if user:
-        attempts = (user['failed_login_attempts'] or 0) + 1
-        if attempts >= 5:
-            locked_time = (datetime.datetime.now() + datetime.timedelta(minutes=15)).strftime('%Y-%m-%d %H:%M:%S')
-            db.execute("UPDATE users SET failed_login_attempts = ?, locked_until = ? WHERE id = ?", (attempts, locked_time, user['id']))
-            db.commit()
-            logger.warning('Account locked after 5 failed attempts: %s', username)
-            return jsonify({'message': 'Account temporarily locked due to 5 failed login attempts. Please try again in 15 minutes.'}), 403
-        else:
-            db.execute("UPDATE users SET failed_login_attempts = ? WHERE id = ?", (attempts, user['id']))
-            db.commit()
-            logger.warning('Failed login attempt %d/5 for user: %s', attempts, username)
-
-    return jsonify({'message': 'Invalid username or password'}), 401
+    if current_attempts >= MAX_ATTEMPTS:
+        # Lock the account for 5 minutes
+        locked_until_dt = now + datetime.timedelta(minutes=LOCKOUT_MINUTES)
+        locked_until_str = locked_until_dt.strftime('%Y-%m-%d %H:%M:%S')
+        db.execute(
+            "UPDATE users SET failed_attempts = ?, locked_until = ? WHERE id = ?",
+            (current_attempts, locked_until_str, user['id'])
+        )
+        db.commit()
+        logger.warning('Account locked after %d failed attempts: %s', MAX_ATTEMPTS, username)
+        return jsonify({
+            'message': f'Account temporarily locked due to multiple failed attempts. Please try again in 05:00 minutes.',
+            'locked': True,
+            'seconds_remaining': LOCKOUT_MINUTES * 60
+        }), 403
+    else:
+        remaining = MAX_ATTEMPTS - current_attempts
+        db.execute(
+            "UPDATE users SET failed_attempts = ? WHERE id = ?",
+            (current_attempts, user['id'])
+        )
+        db.commit()
+        logger.warning('Failed login attempt %d/%d for user: %s', current_attempts, MAX_ATTEMPTS, username)
+        return jsonify({
+            'message': f'Incorrect password. You have {remaining} attempt(s) remaining.',
+            'attempts_remaining': remaining
+        }), 401
 
 
 @app.route('/api/auth/register', methods=['POST'])
