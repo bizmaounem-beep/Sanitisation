@@ -658,25 +658,54 @@ def users_update_delete(user_id):
     if request.method == 'PUT':
         data = request.json or {}
         name = data.get('name', user['name'])
+        username = data.get('username')
         role = data.get('role', user['role'])
         personal_code = data.get('personal_code', user['personal_code'])
         is_active = data.get('is_active', user['is_active'])
         password = data.get('password')
         profile_image_b64 = data.get('profile_image')
         
+        updated_username = username.strip() if username else user['username']
+        if not updated_username:
+            return jsonify({'message': 'Username cannot be empty'}), 400
+            
+        # Check if username is already taken by another user
+        if updated_username.lower() != user['username'].lower():
+            existing = db.execute("SELECT id FROM users WHERE LOWER(username) = LOWER(?) AND id != ?", (updated_username, user_id)).fetchone()
+            if existing:
+                return jsonify({'message': 'Username is already taken'}), 400
+                
         profile_image_fn = user['profile_image']
         if profile_image_b64:
             profile_image_fn = save_base64_image(profile_image_b64, 'profile_avatar')
             
         if password:
             hashed_pwd = generate_password_hash(password)
-            db.execute("UPDATE users SET name=?, role=?, personal_code=?, is_active=?, password=?, profile_image=? WHERE id=?", 
-                       (name, role, personal_code or None, is_active, hashed_pwd, profile_image_fn, user_id))
+            db.execute("UPDATE users SET username=?, name=?, role=?, personal_code=?, is_active=?, password=?, profile_image=? WHERE id=?", 
+                       (updated_username, name, role, personal_code or None, is_active, hashed_pwd, profile_image_fn, user_id))
         else:
-            db.execute("UPDATE users SET name=?, role=?, personal_code=?, is_active=?, profile_image=? WHERE id=?", 
-                       (name, role, personal_code or None, is_active, profile_image_fn, user_id))
-        log_audit(current_user['id'], current_user['username'], current_user['role'], 'UPDATE_USER', f"Updated user {user['username']}")
+            db.execute("UPDATE users SET username=?, name=?, role=?, personal_code=?, is_active=?, profile_image=? WHERE id=?", 
+                       (updated_username, name, role, personal_code or None, is_active, profile_image_fn, user_id))
         db.commit()
+        
+        # Update active sessions if any exist for the modified user
+        fresh_user = db.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+        if fresh_user:
+            updated_user_data = {
+                'id': fresh_user['id'],
+                'username': fresh_user['username'],
+                'name': fresh_user['name'],
+                'role': fresh_user['role'],
+                'language': fresh_user['language'],
+                'profile_image': fresh_user['profile_image']
+            }
+            for token, session in ACTIVE_SESSIONS.items():
+                if session['user']['id'] == user_id:
+                    session['user'] = updated_user_data
+                    db.execute("UPDATE sessions SET user_json = ? WHERE token = ?", (json.dumps(updated_user_data), token))
+            db.commit()
+            
+        log_audit(current_user['id'], current_user['username'], current_user['role'], 'UPDATE_USER', f"Updated user {updated_username}")
         return jsonify({'message': 'User updated successfully'})
         
     # DELETE (Soft Deactivate)

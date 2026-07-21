@@ -1220,7 +1220,7 @@ const App = {
                         </div>
                         <div class="form-group">
                             <label data-i18n="username">Username</label>
-                            <input type="text" id="edit-user-username" class="form-control" readonly>
+                            <input type="text" id="edit-user-username" class="form-control" required>
                         </div>
                         <div class="form-group">
                             <label data-i18n="password">New Password (leave blank to keep current)</label>
@@ -1508,12 +1508,18 @@ const App = {
         e.preventDefault();
         const id = document.getElementById('edit-user-id').value;
         const name = document.getElementById('edit-user-name').value;
+        const username = document.getElementById('edit-user-username').value.trim();
         const password = document.getElementById('edit-user-password').value;
         const role = document.getElementById('edit-user-role').value;
         const personal_code = document.getElementById('edit-user-code').value;
         const profile_image = document.getElementById('edit-user-photo-data').value;
 
-        const payload = { name, role, personal_code };
+        if (!username) {
+            this.showToast("Username cannot be empty", "error");
+            return;
+        }
+
+        const payload = { name, username, role, personal_code };
         if (password) {
             payload.password = password;
         }
