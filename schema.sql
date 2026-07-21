@@ -28,6 +28,14 @@ CREATE TABLE IF NOT EXISTS protocols (
     description TEXT,
     steps TEXT NOT NULL, -- JSON array of steps: '["Step 1", "Step 2"]'
     estimated_duration INTEGER NOT NULL, -- in minutes
+    -- French translation (optional)
+    name_fr TEXT,
+    description_fr TEXT,
+    steps_fr TEXT, -- JSON array
+    -- Arabic translation (optional)
+    name_ar TEXT,
+    description_ar TEXT,
+    steps_ar TEXT, -- JSON array
     is_active INTEGER DEFAULT 1,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
@@ -167,9 +175,27 @@ INSERT OR IGNORE INTO inventory (name, category, stock, min_stock, unit) VALUES
 ('Pressure Spray Bottle', 'equipment', 8.0, 2.0, 'units');
 
 -- Seed Protocols
-INSERT OR IGNORE INTO protocols (name, description, steps, estimated_duration) VALUES
-('Daily Alcohol Sanitization', 'Standard daily sanitization of machines and touch points using 70% alcohol.', '["Prepare personal protective equipment (PPE)", "Wipe machine surfaces with microfiber cloth to remove dust", "Spray 70% alcohol thoroughly on all touch points", "Allow to air dry for 5 minutes", "Log completion and photos"]', 15),
-('Weekly Deep Cleaning', 'Complete washdown of production lines, including foam detergent and sanitizer rinse.', '["Lockout/Tagout the machine electrical panel", "Pre-rinse with warm water", "Apply industrial foaming detergent", "Scrub surfaces with heavy-duty brushes", "Rinse detergent thoroughly with clean water", "Inspect for organic residue", "Spray disinfectant and let sit for 10 minutes", "Final rinse with sanitised water", "Remove lockout/tagout and dry"]', 90);
+INSERT OR IGNORE INTO protocols (name, description, steps, estimated_duration, name_fr, description_fr, steps_fr, name_ar, description_ar, steps_ar) VALUES
+('Daily Alcohol Sanitization',
+ 'Standard daily sanitization of machines and touch points using 70% alcohol.',
+ '["Prepare personal protective equipment (PPE)", "Wipe machine surfaces with microfiber cloth to remove dust", "Spray 70% alcohol thoroughly on all touch points", "Allow to air dry for 5 minutes", "Log completion and photos"]',
+ 15,
+ 'Désinfection quotidienne à l''alcool',
+ 'Désinfection quotidienne standard des machines et points de contact avec de l''alcool à 70%.',
+ '["Préparer les équipements de protection individuelle (EPI)", "Essuyer les surfaces des machines avec un chiffon en microfibre", "Vaporiser abondamment l''alcool à 70% sur tous les points de contact", "Laisser sécher à l''air pendant 5 minutes", "Enregistrer la complétion et les photos"]',
+ 'التعقيم اليومي بالكحول',
+ 'التعقيم اليومي القياسي للآلات ونقاط التلامس باستخدام الكحول بنسبة 70٪.',
+ '["تجهيز معدات الحماية الشخصية", "مسح أسطح الآلة بقطعة قماش من الألياف الدقيقة لإزالة الغبار", "رش الكحول 70٪ بشكل كامل على جميع نقاط التلامس", "السماح بالتجفيف بالهواء لمدة 5 دقائق", "تسجيل الإكمال والصور"]"),
+('Weekly Deep Cleaning',
+ 'Complete washdown of production lines, including foam detergent and sanitizer rinse.',
+ '["Lockout/Tagout the machine electrical panel", "Pre-rinse with warm water", "Apply industrial foaming detergent", "Scrub surfaces with heavy-duty brushes", "Rinse detergent thoroughly with clean water", "Inspect for organic residue", "Spray disinfectant and let sit for 10 minutes", "Final rinse with sanitised water", "Remove lockout/tagout and dry"]',
+ 90,
+ 'Nettoyage en profondeur hebdomadaire',
+ 'Lavage complet des lignes de production, incluant détergent moussant et rinçage désinfectant.',
+ '["Verrouillage/étiquetage du panneau électrique", "Pré-rinçage à l''eau chaude", "Appliquer le détergent moussant industriel", "Récurer les surfaces avec des brosses robustes", "Rincer le détergent à l''eau propre", "Inspecter les résidus organiques", "Vaporiser le désinfectant et laisser agir 10 minutes", "Rinçage final à l''eau assainie", "Retirer le verrouillage et sécher"]',
+ 'التنظيف العميق الأسبوعي',
+ 'غسيل كامل لخطوط الإنتاج، بما في ذلك المنظف الرغوي وشطف المعقم.',
+ '["قفل/وسم لوحة الكهرباء", "شطف مسبق بالماء الدافئ", "تطبيق منظف رغوي صناعي", "فرك الأسطح بفرش صلبة", "شطف المنظف بالماء النظيف", "فحص البقايا العضوية", "رش المطهر والانتظار 10 دقائق", "الشطف النهائي بالماء المعقم", "إزالة القفل والتجفيف"]');
 
 -- Seed Protocol Requirements
 -- Daily Alcohol Sanitization requires: 0.5 L of Alcohol (item 1), 1 Microfiber Cloth (item 5)

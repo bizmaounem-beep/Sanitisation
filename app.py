@@ -166,6 +166,21 @@ def init_db():
                 except Exception as e:
                     print(f"Migration error (tasks): {e}", file=sys.stderr)
 
+            # --- Trilingual protocol columns migration ---
+            cursor.execute("PRAGMA table_info(protocols)")
+            proto_columns = [col[1] for col in cursor.fetchall()]
+            for col_name, col_type in [
+                ('name_fr', 'TEXT'), ('description_fr', 'TEXT'), ('steps_fr', 'TEXT'),
+                ('name_ar', 'TEXT'), ('description_ar', 'TEXT'), ('steps_ar', 'TEXT'),
+            ]:
+                if col_name not in proto_columns:
+                    try:
+                        cursor.execute(f"ALTER TABLE protocols ADD COLUMN {col_name} {col_type}")
+                        db.commit()
+                        print(f"Migration: Added {col_name} column to protocols table.")
+                    except Exception as e:
+                        print(f"Migration error (protocols.{col_name}): {e}", file=sys.stderr)
+
         # --- Persist-sessions migration: create sessions table if missing ---
         with app.app_context():
             db = get_db()
@@ -868,7 +883,11 @@ def protocols_list_create():
         for r in rows:
             p_dict = dict(r)
             p_dict['steps'] = json.loads(p_dict['steps'])
-            
+            # Deserialize optional language step variants
+            for lang_key in ('steps_fr', 'steps_ar'):
+                raw = p_dict.get(lang_key)
+                p_dict[lang_key] = json.loads(raw) if raw else []
+
             reqs = db.execute(
                 "SELECT pr.quantity_required, i.id as item_id, i.name as item_name, i.unit "
                 "FROM protocol_requirements pr JOIN inventory i ON pr.item_id = i.id "
@@ -885,17 +904,28 @@ def protocols_list_create():
     steps = data.get('steps', [])
     estimated_duration = data.get('estimated_duration')
     requirements = data.get('requirements', [])
-    
+    # Trilingual fields (optional)
+    name_fr = data.get('name_fr') or None
+    description_fr = data.get('description_fr') or None
+    steps_fr = data.get('steps_fr', [])
+    name_ar = data.get('name_ar') or None
+    description_ar = data.get('description_ar') or None
+    steps_ar = data.get('steps_ar', [])
+
     if not name or not steps or not estimated_duration:
         return jsonify({'message': 'Missing required protocol fields'}), 400
-        
+
     cursor = db.cursor()
     cursor.execute(
-        "INSERT INTO protocols (name, description, steps, estimated_duration) VALUES (?, ?, ?, ?)",
-        (name, description, json.dumps(steps), estimated_duration)
+        "INSERT INTO protocols (name, description, steps, estimated_duration, "
+        "name_fr, description_fr, steps_fr, name_ar, description_ar, steps_ar) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (name, description, json.dumps(steps), estimated_duration,
+         name_fr, description_fr, json.dumps(steps_fr) if steps_fr else None,
+         name_ar, description_ar, json.dumps(steps_ar) if steps_ar else None)
     )
     protocol_id = cursor.lastrowid
-    
+
     for r in requirements:
         cursor.execute(
             "INSERT INTO protocol_requirements (protocol_id, item_id, quantity_required) VALUES (?, ?, ?)",
@@ -922,12 +952,24 @@ def protocols_update_delete(protocol_id):
         steps = data.get('steps', json.loads(proto['steps']))
         estimated_duration = data.get('estimated_duration', proto['estimated_duration'])
         requirements = data.get('requirements', [])
-        
+        # Trilingual fields (use existing value if key absent from payload)
+        name_fr = data.get('name_fr', proto['name_fr']) or None
+        description_fr = data.get('description_fr', proto['description_fr']) or None
+        steps_fr = data.get('steps_fr', json.loads(proto['steps_fr']) if proto['steps_fr'] else [])
+        name_ar = data.get('name_ar', proto['name_ar']) or None
+        description_ar = data.get('description_ar', proto['description_ar']) or None
+        steps_ar = data.get('steps_ar', json.loads(proto['steps_ar']) if proto['steps_ar'] else [])
+
         db.execute(
-            "UPDATE protocols SET name = ?, description = ?, steps = ?, estimated_duration = ? WHERE id = ?",
-            (name, description, json.dumps(steps), estimated_duration, protocol_id)
+            "UPDATE protocols SET name = ?, description = ?, steps = ?, estimated_duration = ?, "
+            "name_fr = ?, description_fr = ?, steps_fr = ?, "
+            "name_ar = ?, description_ar = ?, steps_ar = ? WHERE id = ?",
+            (name, description, json.dumps(steps), estimated_duration,
+             name_fr, description_fr, json.dumps(steps_fr) if steps_fr else None,
+             name_ar, description_ar, json.dumps(steps_ar) if steps_ar else None,
+             protocol_id)
         )
-        
+
         db.execute("DELETE FROM protocol_requirements WHERE protocol_id = ?", (protocol_id,))
         for r in requirements:
             db.execute(

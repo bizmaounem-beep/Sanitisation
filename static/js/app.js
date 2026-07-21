@@ -1851,44 +1851,105 @@ const App = {
                     <h4 id="protocol-form-title" data-i18n="btn_add" style="margin-bottom:16px;">Create Protocol Template</h4>
                     <form onsubmit="App.handleCreateProtocol(event)" id="protocol-form">
                         <input type="hidden" id="proto-id">
+
+                        <!-- Duration (shared across all languages) -->
                         <div class="form-group">
-                            <label data-i18n="name_label">Name</label>
-                            <input type="text" id="proto-name" class="form-control" required>
+                            <label data-i18n="estimated_duration">Estimated Duration (minutes)</label>
+                            <input type="number" id="proto-duration" class="form-control" required min="1">
                         </div>
-                        <div class="form-group">
-                            <label data-i18n="estimated_duration">Estimated Duration</label>
-                            <input type="number" id="proto-duration" class="form-control" required>
-                        </div>
-                        <div class="form-group">
-                            <label data-i18n="description">Description</label>
-                            <textarea id="proto-desc" class="form-control" rows="2"></textarea>
-                        </div>
-                        
-                        <div class="form-group">
-                            <div class="flex-between">
-                                <label data-i18n="steps">Execution Steps</label>
-                                <button type="button" class="btn btn-secondary" style="padding:4px 8px; font-size:12px;" onclick="App.addProtocolStepInput()" data-i18n="add_step">+ Add Step</button>
+
+                        <!-- Language tabs -->
+                        <div style="margin-bottom:16px;">
+                            <div style="display:flex; gap:4px; border-bottom:2px solid var(--border-color); margin-bottom:16px;">
+                                <button type="button" class="proto-lang-tab proto-lang-tab-active" data-tab="fr"
+                                    onclick="App.switchProtoTab('fr')"
+                                    style="padding:8px 16px; background:none; border:none; color:var(--primary); font-weight:700; font-size:14px; cursor:pointer; border-bottom:2px solid var(--primary); margin-bottom:-2px;">🇫🇷 Français</button>
+                                <button type="button" class="proto-lang-tab" data-tab="en"
+                                    onclick="App.switchProtoTab('en')"
+                                    style="padding:8px 16px; background:none; border:none; color:var(--text-secondary); font-weight:600; font-size:14px; cursor:pointer;">🇬🇧 English</button>
+                                <button type="button" class="proto-lang-tab" data-tab="ar"
+                                    onclick="App.switchProtoTab('ar')"
+                                    style="padding:8px 16px; background:none; border:none; color:var(--text-secondary); font-weight:600; font-size:14px; cursor:pointer;">🇸🇦 العربية</button>
                             </div>
-                            <div id="protocol-steps-container" style="margin-top:8px; display:flex; flex-direction:column; gap:8px;">
-                                <input type="text" class="form-control proto-step-input" required placeholder="Step 1">
+
+                            <!-- FR Tab -->
+                            <div id="proto-tab-fr">
+                                <div class="form-group">
+                                    <label>🇫🇷 Nom du protocole <span style="color:var(--danger)">*</span></label>
+                                    <input type="text" id="proto-name-fr" class="form-control" placeholder="ex: Désinfection quotidienne à l'alcool" required>
+                                </div>
+                                <div class="form-group">
+                                    <label>Description (Français)</label>
+                                    <textarea id="proto-desc-fr" class="form-control" rows="2" placeholder="Description en français..."></textarea>
+                                </div>
+                                <div class="form-group">
+                                    <div class="flex-between">
+                                        <label>Étapes d'exécution</label>
+                                        <button type="button" class="btn btn-secondary" style="padding:4px 8px; font-size:12px;" onclick="App.addProtocolStepInput('fr')">+ Ajouter étape</button>
+                                    </div>
+                                    <div id="protocol-steps-fr-container" style="margin-top:8px; display:flex; flex-direction:column; gap:8px;">
+                                        <input type="text" class="form-control proto-step-fr-input" required placeholder="Étape 1">
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- EN Tab (hidden by default) -->
+                            <div id="proto-tab-en" style="display:none;">
+                                <div class="form-group">
+                                    <label>🇬🇧 Protocol Name <span style="color:var(--text-secondary); font-size:12px;">(optional)</span></label>
+                                    <input type="text" id="proto-name" class="form-control" placeholder="e.g. Daily Alcohol Sanitization">
+                                </div>
+                                <div class="form-group">
+                                    <label>Description (English)</label>
+                                    <textarea id="proto-desc" class="form-control" rows="2" placeholder="English description..."></textarea>
+                                </div>
+                                <div class="form-group">
+                                    <div class="flex-between">
+                                        <label>Execution Steps</label>
+                                        <button type="button" class="btn btn-secondary" style="padding:4px 8px; font-size:12px;" onclick="App.addProtocolStepInput('en')">+ Add Step</button>
+                                    </div>
+                                    <div id="protocol-steps-container" style="margin-top:8px; display:flex; flex-direction:column; gap:8px;">
+                                        <input type="text" class="form-control proto-step-input" placeholder="Step 1">
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- AR Tab (hidden by default, RTL) -->
+                            <div id="proto-tab-ar" style="display:none;" dir="rtl">
+                                <div class="form-group">
+                                    <label>🇸🇦 اسم البروتوكول <span style="color:var(--text-secondary); font-size:12px;">(اختياري)</span></label>
+                                    <input type="text" id="proto-name-ar" class="form-control" placeholder="مثال: التعقيم اليومي بالكحول" style="text-align:right;">
+                                </div>
+                                <div class="form-group">
+                                    <label>الوصف (عربي)</label>
+                                    <textarea id="proto-desc-ar" class="form-control" rows="2" placeholder="الوصف بالعربية..." style="text-align:right;"></textarea>
+                                </div>
+                                <div class="form-group">
+                                    <div class="flex-between">
+                                        <button type="button" class="btn btn-secondary" style="padding:4px 8px; font-size:12px;" onclick="App.addProtocolStepInput('ar')">+ إضافة خطوة</button>
+                                        <label>خطوات التنفيذ</label>
+                                    </div>
+                                    <div id="protocol-steps-ar-container" style="margin-top:8px; display:flex; flex-direction:column; gap:8px;">
+                                        <input type="text" class="form-control proto-step-ar-input" placeholder="الخطوة 1" style="text-align:right;">
+                                    </div>
+                                </div>
                             </div>
                         </div>
-                        
+
+                        <!-- Requirements (shared) -->
                         <div class="form-group">
                             <label data-i18n="required_items">Required Consumables/Chemicals</label>
-                            <div id="protocol-reqs-container" style="display:flex; flex-direction:column; gap:8px; margin-top:8px;">
-                                <!-- Will be loaded dynamically -->
-                            </div>
+                            <div id="protocol-reqs-container" style="display:flex; flex-direction:column; gap:8px; margin-top:8px;"></div>
                             <button type="button" class="btn btn-secondary mt-12" style="padding:4px 8px; font-size:12px;" onclick="App.addProtocolReqInput()">+ Add Requirement</button>
                         </div>
-                        
+
                         <div style="display:flex; gap:12px;">
                             <button type="submit" class="btn btn-primary" id="proto-submit-btn" style="flex:1;" data-i18n="btn_add">Add Protocol</button>
                             <button type="button" class="btn btn-secondary" id="proto-reset-btn" onclick="App.resetProtocolForm()" style="flex:0 0 auto;" data-i18n="btn_cancel">Cancel</button>
                         </div>
                     </form>
                 </div>
-                
+
                 <div id="protocols-list-container" style="display:flex; flex-direction:column; gap:16px;">
                     Loading...
                 </div>
@@ -1899,13 +1960,40 @@ const App = {
         i18n.translateDOM();
     },
 
-    addProtocolStepInput(val = '') {
-        const container = document.getElementById('protocol-steps-container');
+    switchProtoTab(lang) {
+        ['fr', 'en', 'ar'].forEach(l => {
+            const tab = document.getElementById(`proto-tab-${l}`);
+            const btn = document.querySelector(`.proto-lang-tab[data-tab="${l}"]`);
+            if (tab) tab.style.display = l === lang ? '' : 'none';
+            if (btn) {
+                if (l === lang) {
+                    btn.style.color = 'var(--primary)';
+                    btn.style.borderBottom = '2px solid var(--primary)';
+                    btn.style.marginBottom = '-2px';
+                } else {
+                    btn.style.color = 'var(--text-secondary)';
+                    btn.style.borderBottom = 'none';
+                    btn.style.marginBottom = '0';
+                }
+            }
+        });
+    },
+
+    addProtocolStepInput(lang = 'fr', val = '') {
+        const containerId = lang === 'ar' ? 'protocol-steps-ar-container'
+                          : lang === 'en' ? 'protocol-steps-container'
+                          : 'protocol-steps-fr-container';
+        const inputClass = lang === 'ar' ? 'proto-step-ar-input'
+                         : lang === 'en' ? 'proto-step-input'
+                         : 'proto-step-fr-input';
+        const container = document.getElementById(containerId);
+        if (!container) return;
         const input = document.createElement('input');
         input.type = 'text';
-        input.className = 'form-control proto-step-input';
-        input.placeholder = `Step ${container.children.length + 1}`;
-        input.required = true;
+        input.className = `form-control ${inputClass}`;
+        const num = container.children.length + 1;
+        input.placeholder = lang === 'ar' ? `الخطوة ${num}` : lang === 'fr' ? `Étape ${num}` : `Step ${num}`;
+        if (lang === 'ar') input.style.textAlign = 'right';
         input.value = val;
         container.appendChild(input);
     },
@@ -1940,40 +2028,77 @@ const App = {
             this.state.protocols = protocols;
 
             if (protocols.length === 0) {
-                listContainer.innerHTML = 'No protocols defined.';
+                listContainer.innerHTML = '<p style="color:var(--text-secondary);">No protocols defined.</p>';
                 return;
             }
 
-            listContainer.innerHTML = protocols.map(p => `
-                <div class="glass-panel" style="background:hsla(222, 47%, 8%, 0.4); padding:16px; position:relative;">
-                    <div class="flex-between">
-                        <h4 style="color:var(--info); font-size:16px; font-weight:700;">${p.name}</h4>
-                        <div style="font-size:12px; color:var(--text-secondary);">⏱️ ${p.estimated_duration} mins</div>
+            listContainer.innerHTML = protocols.map(p => {
+                // Determine which language buttons to show
+                const hasFr = !!(p.name_fr);
+                const hasEn = !!(p.name);
+                const hasAr = !!(p.name_ar);
+                // Default display language: FR first, else EN
+                const defaultLang = hasFr ? 'fr' : 'en';
+
+                const langBtns = [
+                    hasFr ? `<button type="button" onclick="App.switchCardLang(${p.id}, 'fr', this)" class="proto-card-lang-btn proto-card-lang-active" style="padding:3px 9px; font-size:11px; font-weight:700; border-radius:6px; background:var(--primary-glow); color:var(--primary); border:1px solid var(--primary); cursor:pointer;">FR</button>` : '',
+                    hasEn ? `<button type="button" onclick="App.switchCardLang(${p.id}, 'en', this)" class="proto-card-lang-btn" style="padding:3px 9px; font-size:11px; font-weight:700; border-radius:6px; background:transparent; color:var(--text-secondary); border:1px solid var(--border-color); cursor:pointer;">EN</button>` : '',
+                    hasAr ? `<button type="button" onclick="App.switchCardLang(${p.id}, 'ar', this)" class="proto-card-lang-btn" style="padding:3px 9px; font-size:11px; font-weight:700; border-radius:6px; background:transparent; color:var(--text-secondary); border:1px solid var(--border-color); cursor:pointer;">AR</button>` : '',
+                ].filter(Boolean).join('');
+
+                // Embed all language data as JSON in data attributes
+                const encode = v => this.escapeHTML(JSON.stringify(v));
+
+                return `
+                <div class="glass-panel" id="proto-card-${p.id}"
+                    style="background:hsla(222, 47%, 8%, 0.4); padding:16px; position:relative;"
+                    data-name-fr="${this.escapeHTML(p.name_fr || '')}"
+                    data-desc-fr="${this.escapeHTML(p.description_fr || '')}"
+                    data-steps-fr="${encode(p.steps_fr)}"
+                    data-name-en="${this.escapeHTML(p.name || '')}"
+                    data-desc-en="${this.escapeHTML(p.description || '')}"
+                    data-steps-en="${encode(p.steps)}"
+                    data-name-ar="${this.escapeHTML(p.name_ar || '')}"
+                    data-desc-ar="${this.escapeHTML(p.description_ar || '')}"
+                    data-steps-ar="${encode(p.steps_ar)}"
+                    data-active-lang="${defaultLang}">
+
+                    <div class="flex-between" style="align-items:flex-start; gap:12px;">
+                        <div id="proto-card-title-${p.id}" style="color:var(--info); font-size:16px; font-weight:700; flex:1;">
+                            ${this.escapeHTML(defaultLang === 'fr' && p.name_fr ? p.name_fr : p.name)}
+                        </div>
+                        <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
+                            <div style="display:flex; gap:4px;">${langBtns}</div>
+                            <div style="font-size:12px; color:var(--text-secondary); white-space:nowrap;">⏱️ ${p.estimated_duration} min</div>
+                        </div>
                     </div>
-                    <p style="font-size:13px; color:var(--text-secondary); margin-top:8px;">${p.description || ''}</p>
-                    
-                    <div style="margin-top:12px;">
-                        <span style="font-size:12px; font-weight:700; color:var(--primary);" data-i18n="steps">Steps:</span>
+
+                    <p id="proto-card-desc-${p.id}" style="font-size:13px; color:var(--text-secondary); margin-top:8px;">
+                        ${this.escapeHTML(defaultLang === 'fr' && p.description_fr ? p.description_fr : (p.description || ''))}
+                    </p>
+
+                    <div id="proto-card-steps-${p.id}" style="margin-top:12px;">
+                        <span style="font-size:12px; font-weight:700; color:var(--primary);">Steps:</span>
                         <ol style="margin-left:16px; font-size:12px; color:var(--text-primary); list-style-type:decimal;">
-                            ${p.steps.map(s => `<li>${s}</li>`).join('')}
+                            ${(defaultLang === 'fr' && p.steps_fr && p.steps_fr.length ? p.steps_fr : p.steps).map(s => `<li>${this.escapeHTML(s)}</li>`).join('')}
                         </ol>
                     </div>
-                    
+
                     ${p.requirements.length > 0 ? `
                         <div style="margin-top:12px;">
                             <span style="font-size:12px; font-weight:700; color:var(--success);" data-i18n="required_items">Required stock:</span>
                             <ul style="margin-left:16px; font-size:12px; color:var(--text-secondary); list-style-type:disc;">
-                                ${p.requirements.map(r => `<li>${r.item_name}: <b>${r.quantity_required} ${r.unit}</b></li>`).join('')}
+                                ${p.requirements.map(r => `<li>${this.escapeHTML(r.item_name)}: <b>${r.quantity_required} ${r.unit}</b></li>`).join('')}
                             </ul>
                         </div>
                     ` : ''}
-                    
+
                     <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:16px;">
                         <button class="btn btn-secondary" style="padding:6px 12px; font-size:12px;" onclick="App.editProtocol(${p.id})">Edit</button>
                         <button class="btn btn-danger" style="padding:6px 12px; font-size:12px;" onclick="App.deleteProtocol(${p.id})">Delete</button>
                     </div>
-                </div>
-            `).join('');
+                </div>`;
+            }).join('');
 
             i18n.translateDOM();
         } catch (err) {
@@ -1981,31 +2106,100 @@ const App = {
         }
     },
 
+    switchCardLang(protoId, lang, btn) {
+        const card = document.getElementById(`proto-card-${protoId}`);
+        if (!card) return;
+        card.dataset.activeLang = lang;
+        const isRtl = lang === 'ar';
+
+        // Update title
+        const titleEl = document.getElementById(`proto-card-title-${protoId}`);
+        if (titleEl) {
+            titleEl.textContent = card.dataset[`name${lang.charAt(0).toUpperCase() + lang.slice(1)}`] || '';
+            titleEl.style.direction = isRtl ? 'rtl' : 'ltr';
+            titleEl.style.textAlign = isRtl ? 'right' : 'left';
+        }
+        // Update description
+        const descEl = document.getElementById(`proto-card-desc-${protoId}`);
+        if (descEl) {
+            descEl.textContent = card.dataset[`desc${lang.charAt(0).toUpperCase() + lang.slice(1)}`] || '';
+            descEl.style.direction = isRtl ? 'rtl' : 'ltr';
+            descEl.style.textAlign = isRtl ? 'right' : 'left';
+        }
+        // Update steps
+        const stepsEl = document.getElementById(`proto-card-steps-${protoId}`);
+        if (stepsEl) {
+            let stepsArr = [];
+            try { stepsArr = JSON.parse(card.dataset[`steps${lang.charAt(0).toUpperCase() + lang.slice(1)}`] || '[]'); } catch(e) {}
+            const listStyle = isRtl ? 'margin-right:16px; margin-left:0;' : 'margin-left:16px;';
+            stepsEl.innerHTML = `
+                <span style="font-size:12px; font-weight:700; color:var(--primary);">${isRtl ? 'الخطوات:' : lang === 'fr' ? 'Étapes:' : 'Steps:'}</span>
+                <ol style="${listStyle} font-size:12px; color:var(--text-primary); list-style-type:decimal;" dir="${isRtl ? 'rtl' : 'ltr'}">
+                    ${stepsArr.map(s => `<li>${this.escapeHTML(s)}</li>`).join('')}
+                </ol>`;
+        }
+        // Update language button styles
+        card.querySelectorAll('.proto-card-lang-btn').forEach(b => {
+            const isActive = b === btn;
+            b.style.background = isActive ? 'var(--primary-glow)' : 'transparent';
+            b.style.color = isActive ? 'var(--primary)' : 'var(--text-secondary)';
+            b.style.borderColor = isActive ? 'var(--primary)' : 'var(--border-color)';
+        });
+    },
+
     async handleCreateProtocol(e) {
         e.preventDefault();
         const id = document.getElementById('proto-id').value;
-        const name = document.getElementById('proto-name').value;
         const estimated_duration = document.getElementById('proto-duration').value;
-        const description = document.getElementById('proto-desc').value;
 
-        const steps = Array.from(document.querySelectorAll('.proto-step-input')).map(input => input.value).filter(val => val.trim() !== '');
+        // French (required)
+        const name_fr = (document.getElementById('proto-name-fr')?.value || '').trim();
+        const description_fr = (document.getElementById('proto-desc-fr')?.value || '').trim();
+        const steps_fr = Array.from(document.querySelectorAll('.proto-step-fr-input')).map(i => i.value).filter(v => v.trim());
+
+        // English (optional — kept as legacy 'name'/'steps' for DB compat)
+        const name = (document.getElementById('proto-name')?.value || '').trim();
+        const description = (document.getElementById('proto-desc')?.value || '').trim();
+        const steps = Array.from(document.querySelectorAll('.proto-step-input')).map(i => i.value).filter(v => v.trim());
+
+        // Arabic (optional)
+        const name_ar = (document.getElementById('proto-name-ar')?.value || '').trim();
+        const description_ar = (document.getElementById('proto-desc-ar')?.value || '').trim();
+        const steps_ar = Array.from(document.querySelectorAll('.proto-step-ar-input')).map(i => i.value).filter(v => v.trim());
+
+        if (!name_fr || !steps_fr.length || !estimated_duration) {
+            this.showToast('Le nom français et au moins une étape sont requis.', 'error');
+            this.switchProtoTab('fr');
+            return;
+        }
+
+        // Use French as the canonical English fallback if English tab is blank
+        const canonicalName = name || name_fr;
+        const canonicalDesc = description || description_fr;
+        const canonicalSteps = steps.length ? steps : steps_fr;
 
         const requirements = [];
         document.querySelectorAll('#protocol-reqs-container > div').forEach(div => {
-            const item_id = div.querySelector('.proto-req-item').value;
-            const quantity_required = div.querySelector('.proto-req-qty').value;
-            if (item_id && quantity_required) {
-                requirements.push({ item_id, quantity_required });
-            }
+            const item_id = div.querySelector('.proto-req-item')?.value;
+            const quantity_required = div.querySelector('.proto-req-qty')?.value;
+            if (item_id && quantity_required) requirements.push({ item_id, quantity_required });
         });
+
+        const payload = {
+            name: canonicalName, description: canonicalDesc, steps: canonicalSteps,
+            estimated_duration,
+            name_fr, description_fr, steps_fr,
+            name_ar: name_ar || null, description_ar: description_ar || null, steps_ar: steps_ar.length ? steps_ar : [],
+            requirements
+        };
 
         try {
             if (id) {
-                await API.updateProtocol(id, { name, estimated_duration, description, steps, requirements });
-                this.showToast("Protocol updated successfully");
+                await API.updateProtocol(id, payload);
+                this.showToast('Protocole mis à jour avec succès ✓');
             } else {
-                await API.createProtocol({ name, estimated_duration, description, steps, requirements });
-                this.showToast("Protocol template added successfully");
+                await API.createProtocol(payload);
+                this.showToast('Protocole créé avec succès ✓');
             }
             this.resetProtocolForm();
             this.loadProtocolsDataAndRender();
@@ -2019,47 +2213,89 @@ const App = {
         if (!proto) return;
 
         document.getElementById('proto-id').value = proto.id;
-        document.getElementById('proto-name').value = proto.name;
         document.getElementById('proto-duration').value = proto.estimated_duration;
-        document.getElementById('proto-desc').value = proto.description || '';
 
-        // Load steps
-        const stepsContainer = document.getElementById('protocol-steps-container');
-        stepsContainer.innerHTML = '';
-        proto.steps.forEach(s => this.addProtocolStepInput(s));
-        if (proto.steps.length === 0) this.addProtocolStepInput();
+        // French fields
+        if (document.getElementById('proto-name-fr')) document.getElementById('proto-name-fr').value = proto.name_fr || '';
+        if (document.getElementById('proto-desc-fr')) document.getElementById('proto-desc-fr').value = proto.description_fr || '';
+        const frContainer = document.getElementById('protocol-steps-fr-container');
+        if (frContainer) {
+            frContainer.innerHTML = '';
+            const frSteps = proto.steps_fr && proto.steps_fr.length ? proto.steps_fr : [];
+            frSteps.forEach(s => this.addProtocolStepInput('fr', s));
+            if (!frSteps.length) this.addProtocolStepInput('fr');
+        }
+
+        // English fields
+        if (document.getElementById('proto-name')) document.getElementById('proto-name').value = proto.name || '';
+        if (document.getElementById('proto-desc')) document.getElementById('proto-desc').value = proto.description || '';
+        const enContainer = document.getElementById('protocol-steps-container');
+        if (enContainer) {
+            enContainer.innerHTML = '';
+            const enSteps = proto.steps && proto.steps.length ? proto.steps : [];
+            enSteps.forEach(s => this.addProtocolStepInput('en', s));
+            if (!enSteps.length) this.addProtocolStepInput('en');
+        }
+
+        // Arabic fields
+        if (document.getElementById('proto-name-ar')) document.getElementById('proto-name-ar').value = proto.name_ar || '';
+        if (document.getElementById('proto-desc-ar')) document.getElementById('proto-desc-ar').value = proto.description_ar || '';
+        const arContainer = document.getElementById('protocol-steps-ar-container');
+        if (arContainer) {
+            arContainer.innerHTML = '';
+            const arSteps = proto.steps_ar && proto.steps_ar.length ? proto.steps_ar : [];
+            arSteps.forEach(s => this.addProtocolStepInput('ar', s));
+            if (!arSteps.length) this.addProtocolStepInput('ar');
+        }
 
         // Load requirements
         const reqsContainer = document.getElementById('protocol-reqs-container');
         reqsContainer.innerHTML = '';
         proto.requirements.forEach(r => this.addProtocolReqInput(r.item_id, r.quantity_required));
 
-        // Toggle forms state
+        // Toggle form state
         document.getElementById('protocol-form-title').setAttribute('data-i18n', 'btn_edit');
         document.getElementById('proto-submit-btn').setAttribute('data-i18n', 'btn_save');
 
-        // Ensure form panel is open
+        // Open panel and switch to FR tab
         const panel = document.getElementById('add-protocol-panel');
-        if (panel && panel.style.display === 'none') {
-            this.toggleAddProtocolPanel();
-        }
+        if (panel && panel.style.display === 'none') this.toggleAddProtocolPanel();
+        this.switchProtoTab('fr');
 
         i18n.translateDOM();
     },
 
     resetProtocolForm() {
         document.getElementById('proto-id').value = '';
-        document.getElementById('proto-name').value = '';
         document.getElementById('proto-duration').value = '';
-        document.getElementById('proto-desc').value = '';
 
-        document.getElementById('protocol-steps-container').innerHTML = '<input type="text" class="form-control proto-step-input" required placeholder="Step 1">';
-        document.getElementById('protocol-reqs-container').innerHTML = '';
+        // Clear FR
+        if (document.getElementById('proto-name-fr')) document.getElementById('proto-name-fr').value = '';
+        if (document.getElementById('proto-desc-fr')) document.getElementById('proto-desc-fr').value = '';
+        const frC = document.getElementById('protocol-steps-fr-container');
+        if (frC) frC.innerHTML = '<input type="text" class="form-control proto-step-fr-input" required placeholder="Étape 1">';
+
+        // Clear EN
+        if (document.getElementById('proto-name')) document.getElementById('proto-name').value = '';
+        if (document.getElementById('proto-desc')) document.getElementById('proto-desc').value = '';
+        const enC = document.getElementById('protocol-steps-container');
+        if (enC) enC.innerHTML = '<input type="text" class="form-control proto-step-input" placeholder="Step 1">';
+
+        // Clear AR
+        if (document.getElementById('proto-name-ar')) document.getElementById('proto-name-ar').value = '';
+        if (document.getElementById('proto-desc-ar')) document.getElementById('proto-desc-ar').value = '';
+        const arC = document.getElementById('protocol-steps-ar-container');
+        if (arC) arC.innerHTML = '<input type="text" class="form-control proto-step-ar-input" placeholder="الخطوة 1" style="text-align:right;">';
+
+        // Clear requirements
+        const reqsEl = document.getElementById('protocol-reqs-container');
+        if (reqsEl) reqsEl.innerHTML = '';
 
         document.getElementById('protocol-form-title').setAttribute('data-i18n', 'btn_add');
         document.getElementById('proto-submit-btn').setAttribute('data-i18n', 'btn_add');
 
-        // Collapse panel
+        // Switch back to FR tab and collapse panel
+        this.switchProtoTab('fr');
         const panel = document.getElementById('add-protocol-panel');
         if (panel) {
             panel.style.display = 'none';
