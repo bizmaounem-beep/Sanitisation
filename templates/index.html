@@ -2,38 +2,34 @@
 <html lang="en" dir="ltr">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>Sanitation Management System - Industrial Traceability Portal</title>
-    
-    <!-- Link to premium styles -->
-    <link rel="stylesheet" href="/static/css/style.css?v=1.0.3">
-    
-    <!-- Direct favicon to prevent default browser console errors -->
-    <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🧼</text></svg>">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Sanitation Operations — Industrial Traceability</title>
+
+    <!-- Fonts: IBM Plex Sans, IBM Plex Sans Arabic, IBM Plex Mono -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans+Arabic:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+
+    <!-- Stylesheet -->
+    <link rel="stylesheet" href="/static/css/style.css?v=2.0.0">
+
+    <!-- Flat geometric brand mark favicon (industrial teal) -->
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='6' fill='%230d9488'/><path d='M9 17l5 5 9-11' fill='none' stroke='%23ffffff' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'/></svg>">
 </head>
 <body>
-    <!-- App Mountpoint -->
     <div id="app-root">
-        <!-- Will be dynamically populated by app.js -->
-        <div style="display: flex; min-height: 100vh; align-items: center; justify-content: center; background: hsl(222, 47%, 9%);">
-            <div style="text-align: center; color: white; font-family: sans-serif;">
-                <div style="display: inline-block; width: 40px; height: 40px; border: 4px solid rgba(255,255,255,0.1); border-top-color: hsl(263, 90%, 62%); border-radius: 50%; animation: spin 1s linear infinite; margin-bottom: 16px;"></div>
-                <h2>Loading Sanitation Management System...</h2>
-                <p style="color: hsl(215, 25%, 72%); margin-top: 8px;">Preparing local factory network environment</p>
+        <div class="boot-screen">
+            <div class="boot-card">
+                <div class="boot-spinner"></div>
+                <h2>Sanitation Operations</h2>
+                <p>Connecting to local facility server</p>
             </div>
         </div>
     </div>
 
-    <!-- Spinner Animation CSS inlined for early render -->
-    <style>
-        @keyframes spin {
-            to { transform: rotate(360deg); }
-        }
-    </style>
-
-    <!-- Import core client JS modules -->
-    <script src="/static/js/api.js?v=1.0.2"></script>
-    <script src="/static/js/i18n.js?v=1.0.2"></script>
-    <script src="/static/js/app.js?v=1.0.2"></script>
+    <script src="/static/js/icons.js?v=2.0.0"></script>
+    <script src="/static/js/api.js?v=2.0.0"></script>
+    <script src="/static/js/i18n.js?v=2.0.0"></script>
+    <script src="/static/js/app.js?v=2.0.0"></script>
 </body>
 </html>

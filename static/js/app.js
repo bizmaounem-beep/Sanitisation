@@ -150,8 +150,32 @@ const App = {
         }
     },
 
+    // --- Theme (Dark Control-Room / Light Washdown-Floor) ---
+    initTheme() {
+        const saved = localStorage.getItem('sms_theme') || 'dark';
+        document.documentElement.setAttribute('data-theme', saved);
+        this.updateThemeToggleIcon();
+    },
+
+    toggleTheme() {
+        const current = document.documentElement.getAttribute('data-theme') || 'dark';
+        const next = current === 'light' ? 'dark' : 'light';
+        document.documentElement.setAttribute('data-theme', next);
+        localStorage.setItem('sms_theme', next);
+        this.updateThemeToggleIcon();
+    },
+
+    updateThemeToggleIcon() {
+        const btn = document.getElementById('theme-toggle-btn');
+        if (!btn) return;
+        const isLight = document.documentElement.getAttribute('data-theme') === 'light';
+        btn.innerHTML = isLight ? Icons.moon(16) : Icons.sun(16);
+        btn.setAttribute('title', isLight ? 'Switch to dark mode' : 'Switch to light mode');
+    },
+
     // --- Init Application ---
     init() {
+        this.initTheme();
         // Hydrate authentication state
         const storedUser = API.getCurrentUser();
         const storedToken = API.getToken();
@@ -258,7 +282,7 @@ const App = {
         // Update the language button text
         const langBtn = document.getElementById('lang-btn');
         if (langBtn) {
-            langBtn.innerHTML = `🌐 ${lang.toUpperCase()}`;
+            langBtn.innerHTML = `${Icons.globe(15)}<span>${lang.toUpperCase()}</span>`;
         }
 
         // Explicitly close the dropdown menu
@@ -282,29 +306,32 @@ const App = {
         root.innerHTML = `
             <div class="login-container">
                 <div class="glass-panel login-card">
+                    <div class="login-top-controls">
+                        <button type="button" class="icon-btn" id="theme-toggle-btn" onclick="App.toggleTheme()" aria-label="Toggle theme"></button>
+                    </div>
                     <div class="login-header">
                         <div style="display: flex; justify-content: center; margin-bottom: 16px;">
-                            <div class="sidebar-logo">S</div>
+                            <div class="sidebar-logo">${Icons.audit(18)}</div>
                         </div>
                         <h2 data-i18n="login_title">Facility Access Portal</h2>
-                        <p data-i18n="app_subtitle" style="color: var(--text-secondary); margin-top: 4px;">Industrial Operations & Traceability</p>
+                        <p data-i18n="app_subtitle" style="color: var(--text-secondary); font-size: 13px; margin-top: 4px;">Industrial Operations & Traceability</p>
                     </div>
                     
                     <!-- Standard credentials form -->
                     <form id="login-form-credentials" onsubmit="App.handleCredentialsLogin(event)">
                         <div class="form-group">
                             <label data-i18n="username">Username</label>
-                            <input type="text" id="login-username" class="form-control" placeholder="username" required>
+                            <input type="text" id="login-username" class="form-control" placeholder="Username" required>
                         </div>
                         <div class="form-group">
                             <label data-i18n="password">Password</label>
-                            <input type="password" id="login-password" class="form-control" placeholder="password" required>
+                            <input type="password" id="login-password" class="form-control" placeholder="Password" required>
                         </div>
-                        <button type="submit" class="btn btn-primary" style="width: 100%; margin-top: 12px;" data-i18n="btn_login">Login</button>
+                        <button type="submit" class="btn btn-primary" style="width: 100%; margin-top: 8px;" data-i18n="btn_login">Login</button>
                     </form>
                     
-                    <div style="text-align: center; margin-top: 24px;">
-                        <a href="#" class="sidebar-link" style="display: inline-block; font-size: 14px;" data-i18n="forgot_password" onclick="App.showRecoveryModal()">Forgot Password or PIN?</a>
+                    <div style="text-align: center; margin-top: 20px;">
+                        <a href="#" class="sidebar-link" style="display: inline-flex; font-size: 13px;" data-i18n="forgot_password" onclick="App.showRecoveryModal()">Forgot password?</a>
                     </div>
                 </div>
             </div>
@@ -378,6 +405,7 @@ const App = {
             </div>
         `;
         i18n.translateDOM();
+        this.updateThemeToggleIcon();
     },
 
 
@@ -496,13 +524,13 @@ const App = {
                 <!-- Sidebar Menu -->
                 <aside class="sidebar" id="app-sidebar">
                     <div class="sidebar-brand">
-                        <div class="sidebar-logo">S</div>
+                        <div class="sidebar-logo">${Icons.audit(16)}</div>
                         <h2 data-i18n="app_title">Sanitation System</h2>
                     </div>
 
                     <!-- Sidebar User Profile Details -->
-                    <div class="sidebar-user-section flex-gap-12 mb-12" style="padding: 12px; background: hsla(222,47%,8%,0.3); border-radius: 12px; border: 1px solid var(--border-color);">
-                        <div id="sidebar-user-section" style="display:flex; align-items:center; gap:12px; min-width:0; width:100%;">
+                    <div class="sidebar-user-section">
+                        <div id="sidebar-user-section" style="display:flex; align-items:center; gap:10px; min-width:0; width:100%;">
                             ${this.renderAvatar(this.state.currentUser, 'avatar-sm')}
                             <div style="display:flex; flex-direction:column; overflow:hidden;">
                                 <span style="font-weight:500; font-size:14px; color:var(--text-primary); text-overflow:ellipsis; overflow:hidden; white-space:nowrap;"><bdi>${this.escapeHTML(this.state.currentUser.name)}</bdi></span>
@@ -514,52 +542,52 @@ const App = {
                     <ul class="sidebar-menu">
                         <li id="menu-dashboard">
                             <a class="sidebar-link active" id="nav-dashboard" onclick="App.switchView('dashboard')">
-                                <span data-i18n="nav_dashboard">Dashboard</span>
+                                ${Icons.dashboard(16)}<span data-i18n="nav_dashboard">Dashboard</span>
                             </a>
                         </li>
                         <li id="menu-tasks">
                             <a class="sidebar-link" id="nav-tasks" onclick="App.switchView('tasks')">
-                                <span data-i18n="nav_tasks">Sanitation Tasks</span>
+                                ${Icons.tasks(16)}<span data-i18n="nav_tasks">Sanitation Tasks</span>
                             </a>
                         </li>
                         <li id="menu-inventory" style="display: none;">
                             <a class="sidebar-link" id="nav-inventory" onclick="App.switchView('inventory')">
-                                <span data-i18n="nav_inventory">Inventory Stock</span>
+                                ${Icons.inventory(16)}<span data-i18n="nav_inventory">Inventory Stock</span>
                             </a>
                         </li>
                         <li id="menu-protocols" style="display: none;">
                             <a class="sidebar-link" id="nav-protocols" onclick="App.switchView('protocols')">
-                                <span data-i18n="nav_protocols">Sanitation Protocols</span>
+                                ${Icons.protocols(16)}<span data-i18n="nav_protocols">Sanitation Protocols</span>
                             </a>
                         </li>
                         <li id="menu-facility" style="display: none;">
                             <a class="sidebar-link" id="nav-facility" onclick="App.switchView('facility')">
-                                <span data-i18n="nav_facility">Facility Hierarchy</span>
+                                ${Icons.facility(16)}<span data-i18n="nav_facility">Facility Hierarchy</span>
                             </a>
                         </li>
                         <li id="menu-users" style="display: none;">
                             <a class="sidebar-link" id="nav-users" onclick="App.switchView('users')">
-                                <span data-i18n="nav_users">User Accounts</span>
+                                ${Icons.users(16)}<span data-i18n="nav_users">User Accounts</span>
                             </a>
                         </li>
                         <li id="menu-audit" style="display: none;">
                             <a class="sidebar-link" id="nav-audit" onclick="App.switchView('audit')">
-                                <span data-i18n="nav_audit">Audit Trail</span>
+                                ${Icons.audit(16)}<span data-i18n="nav_audit">Audit Trail</span>
                             </a>
                         </li>
                         <li id="menu-reports" style="display: none;">
                             <a class="sidebar-link" id="nav-reports" onclick="App.switchView('reports')">
-                                <span data-i18n="nav_reports">Reports & Analytics</span>
+                                ${Icons.reports(16)}<span data-i18n="nav_reports">Reports & Analytics</span>
                             </a>
                         </li>
                     </ul>
                     
-                    <div class="sidebar-footer" style="margin-top:auto;">
-                        <a class="sidebar-link mb-4" id="nav-profile" onclick="App.openMyProfileModal()" style="border: none;">
-                            <span data-i18n="menu_profile">My Profile</span>
+                    <div class="sidebar-footer">
+                        <a class="sidebar-link" id="nav-profile" onclick="App.openMyProfileModal()">
+                            ${Icons.user(16)}<span data-i18n="menu_profile">My Profile</span>
                         </a>
-                        <a class="sidebar-link" onclick="App.showLoginPortal()" style="border: none;">
-                            <span data-i18n="nav_logout">Logout</span>
+                        <a class="sidebar-link" onclick="App.showLoginPortal()">
+                            ${Icons.logout(16)}<span data-i18n="nav_logout">Logout</span>
                         </a>
                     </div>
                 </aside>
@@ -569,23 +597,26 @@ const App = {
                     <header class="header-bar">
                         <div class="flex-gap-12">
                             <!-- Mobile Menu Toggle -->
-                            <button class="menu-toggle-btn" id="menu-toggle-btn" onclick="App.toggleSidebar()">☰</button>
-                            <h1 id="view-title" style="font-size: 24px; font-weight: 700;">Dashboard</h1>
+                            <button class="menu-toggle-btn" id="menu-toggle-btn" onclick="App.toggleSidebar()" aria-label="Menu">${Icons.menu(18)}</button>
+                            <h1 id="view-title">Dashboard</h1>
                         </div>
                         <div class="header-user-info">
                             <!-- Dynamic Local Network Clock -->
-                            <div id="live-clock" style="font-size: 14px; font-weight: 500; color: var(--text-secondary);"></div>
+                            <div id="live-clock"></div>
                             
                             <!-- Role Badge -->
                             <div class="user-badge user-role-${this.escapeHTML(this.state.currentUser.role)} flex-gap-12" id="header-user-badge">
                                 ${this.renderAvatar(this.state.currentUser, 'avatar-sm')}
                                 <span><bdi>${this.escapeHTML(this.state.currentUser.name)}</bdi> (${this.escapeHTML(i18n.t(this.state.currentUser.role))})</span>
                             </div>
+
+                            <!-- Theme Switcher (Dark / Light) -->
+                            <button type="button" class="icon-btn" id="theme-toggle-btn" onclick="App.toggleTheme()" aria-label="Toggle theme"></button>
                             
                             <!-- Language Dropdown selector -->
                             <div class="lang-selector">
                                 <button class="lang-btn" id="lang-btn">
-                                    🌐 ${i18n.currentLang.toUpperCase()}
+                                    ${Icons.globe(15)}<span>${i18n.currentLang.toUpperCase()}</span>
                                 </button>
                                 <div class="lang-dropdown" id="lang-dropdown">
                                     <div class="lang-option" onclick="App.setAppLanguage('en')">English</div>
@@ -701,7 +732,7 @@ const App = {
                         <div class="form-group">
                             <label data-i18n="upload_before_desc">Take or upload a photo of the area/machine BEFORE starting work</label>
                             <div class="photo-uploader-box" onclick="document.getElementById('file-before-start').click()">
-                                <span style="font-size:32px;">📸</span>
+                                ${Icons.camera(20)}
                                 <span style="font-size:12px;" data-i18n="upload_before">Upload Photo</span>
                                 <img id="preview-before-start" class="photo-preview-img" style="display:none;">
                             </div>
@@ -714,8 +745,9 @@ const App = {
             </div>
         `;
 
-        // Start clocks
+        // Start clocks & theme icon
         this.startLiveClock();
+        this.updateThemeToggleIcon();
 
         // Show/hide menu based on permissions
         const role = this.state.currentUser.role;
@@ -989,8 +1021,8 @@ const App = {
                                         <td>${this.escapeHTML(t.worker_name || '')}</td>
                                         <td><span class="status-badge badge-${t.status}">${i18n.t(`task_status_${t.status}`)}</span></td>
                                         <td>
-                                            <span class="timer-badge timer-badge-green" style="font-size:12px; padding:4px 8px;">
-                                                ⏱️ ${this.escapeHTML(displayElapsed)}
+                                            <span class="timer-badge timer-badge-green">
+                                                ${Icons.clock(14)} ${this.escapeHTML(displayElapsed)}
                                             </span>
                                         </td>
                                     </tr>
@@ -1010,9 +1042,9 @@ const App = {
                 let stockAlertsHTML = '';
                 if (lowStockItems.length > 0) {
                     stockAlertsHTML = `
-                        <div class="glass-panel" style="border: 1px solid var(--danger); background: hsla(355, 85%, 58%, 0.05);">
-                            <div style="display:flex; align-items:center; gap:12px; margin-bottom:16px;">
-                                <span style="font-size:24px;">⚠️</span>
+                        <div class="glass-panel" style="border-color: var(--danger);">
+                            <div style="display:flex; align-items:center; gap:10px; margin-bottom:16px; color:var(--danger);">
+                                ${Icons.alert(18)}
                                 <h3 style="color:var(--danger); margin:0;" data-i18n="alert_low_stock">Low Stock Alerts</h3>
                             </div>
                             <div class="table-container">
@@ -1028,11 +1060,11 @@ const App = {
                                     </thead>
                                     <tbody>
                                         ${lowStockItems.map(item => `
-                                            <tr style="background: hsla(355, 85%, 58%, 0.08);">
-                                                <td style="font-weight:700; color:var(--danger);">${this.escapeHTML(item.name)}</td>
-                                                <td>${i18n.t(item.category)}</td>
-                                                <td class="text-danger" style="font-weight:bold;">${item.stock}</td>
-                                                <td>${item.min_stock}</td>
+                                            <tr>
+                                                <td style="font-weight:500; color:var(--danger);">${this.escapeHTML(item.name)}</td>
+                                                <td>${this.escapeHTML(i18n.t(item.category))}</td>
+                                                <td class="text-danger mono-num" style="font-weight:500;">${item.stock}</td>
+                                                <td class="mono-num">${item.min_stock}</td>
                                                 <td>${this.escapeHTML(item.unit)}</td>
                                             </tr>
                                         `).join('')}
@@ -1043,10 +1075,10 @@ const App = {
                     `;
                 } else {
                     stockAlertsHTML = `
-                        <div class="glass-panel" style="border: 1px solid var(--success); background: hsla(145, 80%, 48%, 0.05); text-align:center; padding: 40px 24px;">
-                            <div style="font-size:48px; margin-bottom:16px;">✅</div>
-                            <h3 style="color:var(--success); margin-bottom:8px;" data-i18n="all_stock_normal">All Stock Levels Normal</h3>
-                            <p style="color:var(--text-secondary); margin:0;" data-i18n="all_stock_normal_desc">All chemicals and consumables are above minimum alert thresholds.</p>
+                        <div class="glass-panel" style="text-align:center; padding: 32px 24px;">
+                            <div style="color:var(--success); margin-bottom:12px;">${Icons.checkCircle(28)}</div>
+                            <h3 style="margin-bottom:4px;" data-i18n="all_stock_normal">All Stock Levels Normal</h3>
+                            <p style="color:var(--text-secondary); font-size:13px; margin:0;" data-i18n="all_stock_normal_desc">All chemicals and consumables are above minimum alert thresholds.</p>
                         </div>
                     `;
                 }
@@ -1102,21 +1134,19 @@ const App = {
 
         const maxValue = Math.max(...dataset.map(d => d.value), 1);
 
-        // Render 3 horizontal gridlines with labels
         const gridlinesHTML = [0.25, 0.5, 0.75].map(ratio => {
             const heightPercent = ratio * 85;
             const gridValue = (ratio * maxValue).toFixed(1).replace(/\.0$/, '');
             return `
-                <div style="position: absolute; left: 0; right: 0; bottom: ${heightPercent}%; border-top: 1px dashed hsla(222, 47%, 25%, 0.4); pointer-events: none; z-index: 1;">
-                    <span style="position: absolute; left: 6px; bottom: 2px; font-size: 10px; color: var(--text-muted); font-family: monospace; font-weight: 600;">${gridValue}</span>
+                <div style="position: absolute; inset-inline: 0; bottom: ${heightPercent}%; border-top: 1px dashed var(--border-color); pointer-events: none; z-index: 1;">
+                    <span class="mono-num" style="position: absolute; inset-inline-start: 6px; bottom: 2px; font-size: 10px; color: var(--text-muted);">${gridValue}</span>
                 </div>
             `;
         }).join('');
 
         const barsHTML = dataset.map(d => {
             const heightPercent = (d.value / maxValue) * 85;
-
-            // Add a visual metric marker suffix to value if duration
+            const isPeak = d.value === maxValue && maxValue > 0;
             let suffix = '';
             if (elementId.includes('perf') && !elementId.includes('supervisor')) {
                 suffix = ` ${i18n.t('min_label')}`;
@@ -1127,13 +1157,42 @@ const App = {
 
             return `
                 <div class="chart-bar-wrapper" style="z-index: 2;">
-                    <div class="chart-bar" style="height: ${heightPercent}%;" data-value="${this.escapeHTML(displayValue)}"></div>
+                    <div class="chart-bar ${isPeak ? 'is-peak' : ''}" style="height: ${heightPercent}%;" data-value="${this.escapeHTML(displayValue)}"></div>
                     <div class="chart-label" title="${this.escapeHTML(d.label)}">${this.escapeHTML(d.label)}</div>
                 </div>
             `;
         }).join('');
 
         container.innerHTML = gridlinesHTML + barsHTML;
+    },
+
+    renderRankedList(elementId, dataset, unitSuffix = '') {
+        const container = document.getElementById(elementId);
+        if (!container) return;
+
+        if (!dataset || dataset.length === 0) {
+            container.innerHTML = `<div style="color: var(--text-muted); font-size: 13px; padding: 24px 0; text-align: center;" data-i18n="no_data">No data available</div>`;
+            if (window.i18n) window.i18n.translateDOM();
+            return;
+        }
+
+        const sorted = [...dataset].sort((a, b) => b.value - a.value);
+        const maxVal = Math.max(...sorted.map(d => d.value), 1);
+
+        container.innerHTML = `<div class="ranked-list">${sorted.map((d, idx) => {
+            const pct = Math.max(4, Math.round((d.value / maxVal) * 100));
+            return `
+                <div class="ranked-row">
+                    <div class="ranked-row-head">
+                        <span class="ranked-row-name"><bdi>${this.escapeHTML(d.label)}</bdi></span>
+                        <span class="ranked-row-val">${this.escapeHTML(d.value)}${unitSuffix ? ' ' + this.escapeHTML(unitSuffix) : ''}</span>
+                    </div>
+                    <div class="ranked-bar-track">
+                        <div class="ranked-bar-fill ${idx === 0 ? '' : 'muted'}" style="width: ${pct}%;"></div>
+                    </div>
+                </div>
+            `;
+        }).join('')}</div>`;
     },
 
     // --- 2. Users View (Coordinator Only) ---
@@ -2075,7 +2134,7 @@ const App = {
                         </div>
                         <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
                             <div style="display:flex; gap:4px;">${langBtns}</div>
-                            <div style="font-size:12px; color:var(--text-secondary); white-space:nowrap;">⏱️ ${p.estimated_duration} min</div>
+                            <div class="mono-num" style="font-size:12px; color:var(--text-secondary); white-space:nowrap; display:inline-flex; align-items:center; gap:4px;">${Icons.clock(13)} ${p.estimated_duration} min</div>
                         </div>
                     </div>
 
@@ -2202,10 +2261,10 @@ const App = {
         try {
             if (id) {
                 await API.updateProtocol(id, payload);
-                this.showToast('Protocole mis à jour avec succès ✓');
+                this.showToast('Protocole mis à jour avec succès');
             } else {
                 await API.createProtocol(payload);
-                this.showToast('Protocole créé avec succès ✓');
+                this.showToast('Protocole créé avec succès');
             }
             this.resetProtocolForm();
             this.loadProtocolsDataAndRender();
@@ -2669,7 +2728,7 @@ const App = {
                         <div class="form-group">
                             <label>Location Image (Optional photo to guide worker)</label>
                             <div class="photo-uploader-box" onclick="document.getElementById('task-location-file').click()" style="min-height: 100px; padding: 16px;">
-                                <span style="font-size:24px;">📸</span>
+                                ${Icons.camera(20)}
                                 <span style="font-size:12px; color:var(--text-secondary);">Upload Location Photo</span>
                                 <img id="task-location-preview" class="photo-preview-img" style="display:none;">
                             </div>
@@ -2712,10 +2771,10 @@ const App = {
                         <button class="modal-close" onclick="App.closeTaskCompletionModal()">&times;</button>
                     </div>
                     
-                    <!-- Pulsing Timer display -->
+                    <!-- Live Shift Timer -->
                     <div style="display:flex; justify-content:center; margin-bottom:20px;">
                         <div class="timer-badge timer-badge-green">
-                            ⏱️ <span data-i18n="task_timer">Timer</span>: <span id="modal-timer-text">00:00:00</span>
+                            ${Icons.clock(15)} <span data-i18n="task_timer">Timer</span>: <span id="modal-timer-text">00:00:00</span>
                         </div>
                     </div>
                     
@@ -2752,7 +2811,7 @@ const App = {
                             <div>
                                 <label data-i18n="upload_after">Photo After</label>
                                 <div class="photo-uploader-box" onclick="document.getElementById('file-after').click()">
-                                    <span style="font-size:32px;">📸</span>
+                                    ${Icons.camera(20)}
                                     <span style="font-size:12px;" data-i18n="upload_after">Upload Photo</span>
                                     <img id="preview-after" class="photo-preview-img" style="display:none;">
                                 </div>
@@ -2860,7 +2919,7 @@ const App = {
                                 <img id="edit-location-preview-existing" style="max-width:150px; max-height:100px; display:none; border-radius:8px; border:1px solid var(--border-color); object-fit: cover;">
                             </div>
                             <div class="photo-uploader-box" onclick="document.getElementById('edit-task-location-file').click()" style="min-height: 100px; padding: 16px;">
-                                <span style="font-size:24px;">📸</span>
+                                ${Icons.camera(20)}
                                 <span style="font-size:12px; color:var(--text-secondary);">Upload New Location Photo</span>
                                 <img id="edit-location-preview" class="photo-preview-img" style="display:none;">
                             </div>
@@ -2890,17 +2949,17 @@ const App = {
                         </div>
                         
                         <div class="form-group" style="margin: 0;">
-                            <label style="font-weight:700; display: block; margin-bottom: 4px;">⏱️ Estimated Duration</label>
-                            <div id="proto-modal-duration" style="font-size:14px; color:var(--text-primary);"></div>
+                            <label>${Icons.clock(14)} Estimated Duration</label>
+                            <div id="proto-modal-duration" class="mono-num" style="font-size:14px; color:var(--text-primary);"></div>
                         </div>
                         
                         <div class="form-group" style="margin: 0;">
-                            <label style="font-weight:700; display: block; margin-bottom: 4px;">📋 Execution Steps</label>
+                            <label>${Icons.protocols(14)} Execution Steps</label>
                             <div id="proto-modal-steps"></div>
                         </div>
                         
                         <div class="form-group" style="margin: 0;">
-                            <label style="font-weight:700; display: block; margin-bottom: 4px;">🧪 Required Chemicals & Materials</label>
+                            <label>${Icons.flask(14)} Required Chemicals & Materials</label>
                             <div id="proto-modal-requirements"></div>
                         </div>
                         
@@ -2968,64 +3027,67 @@ const App = {
                     if (t.status === 'assigned') {
                         actionButtonsHTML = `
                             <div style="display:flex; gap:8px;">
-                                <button class="btn btn-secondary" style="padding:6px 12px; font-size:12px;" onclick="App.openTaskProtocolModal(${t.id})">📋 View Protocol</button>
-                                <button class="btn btn-info" style="padding:6px 12px; font-size:12px;" onclick="App.updateTaskStatus(${t.id}, 'accepted')" data-i18n="btn_accept">Accept</button>
+                                <button class="btn btn-secondary btn-sm" onclick="App.openTaskProtocolModal(${t.id})">${Icons.protocols(14)} View Protocol</button>
+                                <button class="btn btn-info btn-sm" onclick="App.updateTaskStatus(${t.id}, 'accepted')" data-i18n="btn_accept">Accept</button>
                             </div>
                         `;
                     } else if (t.status === 'accepted') {
                         actionButtonsHTML = `
                             <div style="display:flex; gap:8px;">
-                                <button class="btn btn-secondary" style="padding:6px 12px; font-size:12px;" onclick="App.openTaskProtocolModal(${t.id})">📋 View Protocol</button>
-                                <button class="btn btn-primary" style="padding:6px 12px; font-size:12px;" onclick="App.openTaskStartModal(${t.id})" data-i18n="btn_start">Start</button>
+                                <button class="btn btn-secondary btn-sm" onclick="App.openTaskProtocolModal(${t.id})">${Icons.protocols(14)} View Protocol</button>
+                                <button class="btn btn-primary btn-sm" onclick="App.openTaskStartModal(${t.id})" data-i18n="btn_start">Start</button>
                             </div>
                         `;
                     } else if (t.status === 'in_progress') {
                         actionButtonsHTML = `
                             <div style="display:flex; justify-content:space-between; align-items:center; width:100%; gap:12px; flex-wrap:wrap;">
-                                <button class="btn btn-secondary" style="padding:6px 12px; font-size:12px;" onclick="App.openTaskProtocolModal(${t.id})">📋 View Protocol</button>
+                                <button class="btn btn-secondary btn-sm" onclick="App.openTaskProtocolModal(${t.id})">${Icons.protocols(14)} View Protocol</button>
                                 <div class="flex-gap-12">
-                                    <button class="btn btn-secondary" style="padding:6px 12px; font-size:12px;" onclick="App.updateTaskStatus(${t.id}, 'accepted')" data-i18n="btn_pause">Pause</button>
-                                    <button class="btn btn-success" style="padding:6px 12px; font-size:12px;" onclick="App.openTaskCompletionModal(${t.id})" data-i18n="btn_complete">Complete</button>
+                                    <button class="btn btn-secondary btn-sm" onclick="App.updateTaskStatus(${t.id}, 'accepted')" data-i18n="btn_pause">Pause</button>
+                                    <button class="btn btn-success btn-sm" onclick="App.openTaskCompletionModal(${t.id})" data-i18n="btn_complete">Complete</button>
                                 </div>
                             </div>
                         `;
                     } else if (t.status === 'rejected') {
                         actionButtonsHTML = `
                             <div style="display:flex; flex-direction:column; gap:8px; width:100%;">
-                                <div class="text-danger" style="font-size:12px; font-weight:700;"><span data-i18n="rejection_reason">Reason</span>: ${this.escapeHTML(t.rejection_reason || '')}</div>
+                                <div class="text-danger" style="font-size:12px; font-weight:500;"><span data-i18n="rejection_reason">Reason</span>: ${this.escapeHTML(t.rejection_reason || '')}</div>
                                 <div style="display:flex; gap:8px; justify-content:flex-end;">
-                                    <button class="btn btn-secondary" style="padding:6px 12px; font-size:12px;" onclick="App.openTaskProtocolModal(${t.id})">📋 View Protocol</button>
-                                    <button class="btn btn-info" style="padding:6px 12px; font-size:12px;" onclick="App.updateTaskStatus(${t.id}, 'accepted')" data-i18n="btn_accept">Accept & Restart</button>
+                                    <button class="btn btn-secondary btn-sm" onclick="App.openTaskProtocolModal(${t.id})">${Icons.protocols(14)} View Protocol</button>
+                                    <button class="btn btn-info btn-sm" onclick="App.updateTaskStatus(${t.id}, 'accepted')" data-i18n="btn_accept">Accept & Restart</button>
                                 </div>
                             </div>
                         `;
                     } else {
-                        actionButtonsHTML = `<button class="btn btn-secondary" style="padding:6px 12px; font-size:12px;" onclick="App.openTaskProtocolModal(${t.id})">📋 View Protocol</button>`;
+                        actionButtonsHTML = `<button class="btn btn-secondary btn-sm" onclick="App.openTaskProtocolModal(${t.id})">${Icons.protocols(14)} View Protocol</button>`;
                     }
 
                     const locationImageHTML = t.photo_location ? `
-                        <div style="margin-top:12px; display:flex; flex-direction:column; gap:4px;">
-                            <span style="font-size:11px; font-weight:700; color:var(--text-secondary);">📍 Place to Clean (Guidance Photo):</span>
-                            <div style="position:relative; width:120px; height:80px; border-radius:6px; overflow:hidden; border:1px solid var(--border-color); background: #000; cursor:pointer;" onclick="App.showImageZoomModal('/static/uploads/${t.photo_location}')">
-                                <img src="/static/uploads/${t.photo_location}" style="width:100%; height:100%; object-fit:cover;">
+                        <div style="margin-top:12px; display:flex; flex-direction:column; gap:6px;">
+                            <span class="task-meta-item" style="font-size:12px; color:var(--text-secondary);">${Icons.mapPin(13)} Place to clean</span>
+                            <div style="position:relative; width:120px; height:80px; border-radius:6px; overflow:hidden; border:1px solid var(--border-color); background: var(--bg-deep); cursor:pointer;" onclick="App.showImageZoomModal('/static/uploads/${this.escapeHTML(t.photo_location)}')">
+                                <img src="/static/uploads/${this.escapeHTML(t.photo_location)}" style="width:100%; height:100%; object-fit:cover;">
                             </div>
                         </div>
                     ` : '';
 
                     return `
-                        <div class="glass-panel" style="background:hsla(222, 47%, 8%, 0.4); padding:16px;">
+                        <div class="task-card">
                             <div class="flex-between">
-                                <h4 style="color:var(--info); font-size:16px; font-weight:700;">${this.escapeHTML(t.protocol_name)}</h4>
-                                <span class="status-badge badge-${t.status}">${i18n.t(`task_status_${t.status}`)}</span>
+                                <div style="display:flex; align-items:center; gap:8px; min-width:0;">
+                                    <span class="shift-stamp" style="font-size:12px; color:var(--text-muted);">#${t.id}</span>
+                                    <h4 style="font-size:15px; font-weight:500;"><bdi>${this.escapeHTML(t.protocol_name)}</bdi></h4>
+                                </div>
+                                <span class="status-badge badge-${this.escapeHTML(t.status)}">${this.escapeHTML(i18n.t(`task_status_${t.status}`))}</span>
                             </div>
-                            <div style="font-size:13px; color:var(--text-secondary); margin-top:8px;">
-                                📍 <b>${this.escapeHTML(t.node_name)}</b>
+                            <div class="task-meta-item" style="font-size:13px; color:var(--text-secondary); margin-top:8px;">
+                                ${Icons.mapPin(14)} <span><bdi>${this.escapeHTML(t.node_name)}</bdi></span>
                             </div>
                             
-                            <div style="margin-top:12px; font-size:12px; display:flex; flex-wrap:wrap; gap:16px; color:var(--text-muted);">
-                                ${t.worker_name ? `<div>👷 ${this.escapeHTML(t.worker_name)}</div>` : ''}
-                                ${t.supervisor_name ? `<div>📋 By: ${this.escapeHTML(t.supervisor_name)}</div>` : ''}
-                                <div>📅 Created: ${this.escapeHTML(new Date(t.created_at).toLocaleDateString(i18n.currentLang))}</div>
+                            <div class="task-meta-row">
+                                ${t.worker_name ? `<div class="task-meta-item">${Icons.user(13)} <bdi>${this.escapeHTML(t.worker_name)}</bdi></div>` : ''}
+                                ${t.supervisor_name ? `<div class="task-meta-item">${Icons.tasks(13)} <bdi>${this.escapeHTML(t.supervisor_name)}</bdi></div>` : ''}
+                                <div class="task-meta-item mono-num">${Icons.calendar(13)} ${this.escapeHTML(new Date(t.created_at).toLocaleDateString(i18n.currentLang))}</div>
                             </div>
                             
                             ${locationImageHTML}
@@ -3079,33 +3141,36 @@ const App = {
                     // Add Edit and Delete buttons for supervisor/coordinator
                     if (role === 'coordinator' || role === 'supervisor') {
                         const space = actionButtonsHTML ? ' ' : '';
-                        actionButtonsHTML += `${space}<button class="btn btn-secondary" style="padding:6px 12px; font-size:12px;" onclick="App.openEditTaskModal(${t.id})">✏️ Edit</button>`;
-                        actionButtonsHTML += ` <button class="btn btn-danger" style="padding:6px 12px; font-size:12px; background:var(--danger); border-color:var(--danger);" onclick="App.handleDeleteTask(${t.id})">🗑️ Delete</button>`;
+                        actionButtonsHTML += `${space}<button class="btn btn-secondary btn-sm" onclick="App.openEditTaskModal(${t.id})">${Icons.edit(13)} Edit</button>`;
+                        actionButtonsHTML += ` <button class="btn btn-danger btn-sm" onclick="App.handleDeleteTask(${t.id})">${Icons.trash(13)} Delete</button>`;
                     }
 
                     const locationImageHTML = t.photo_location ? `
-                        <div style="margin-top:12px; display:flex; flex-direction:column; gap:4px;">
-                            <span style="font-size:11px; font-weight:700; color:var(--text-secondary);">📍 Place to Clean (Guidance Photo):</span>
-                            <div style="position:relative; width:120px; height:80px; border-radius:6px; overflow:hidden; border:1px solid var(--border-color); background: #000; cursor:pointer;" onclick="App.showImageZoomModal('/static/uploads/${t.photo_location}')">
-                                <img src="/static/uploads/${t.photo_location}" style="width:100%; height:100%; object-fit:cover;">
+                        <div style="margin-top:12px; display:flex; flex-direction:column; gap:6px;">
+                            <span class="task-meta-item" style="font-size:12px; color:var(--text-secondary);">${Icons.mapPin(13)} Place to clean</span>
+                            <div style="position:relative; width:120px; height:80px; border-radius:6px; overflow:hidden; border:1px solid var(--border-color); background: var(--bg-deep); cursor:pointer;" onclick="App.showImageZoomModal('/static/uploads/${this.escapeHTML(t.photo_location)}')">
+                                <img src="/static/uploads/${this.escapeHTML(t.photo_location)}" style="width:100%; height:100%; object-fit:cover;">
                             </div>
                         </div>
                     ` : '';
 
                     return `
-                        <div class="glass-panel" style="background:hsla(222, 47%, 8%, 0.4); padding:16px;">
+                        <div class="task-card">
                             <div class="flex-between">
-                                <h4 style="color:var(--info); font-size:16px; font-weight:700;">${this.escapeHTML(t.protocol_name)}</h4>
-                                <span class="status-badge badge-${t.status}">${i18n.t(`task_status_${t.status}`)}</span>
+                                <div style="display:flex; align-items:center; gap:8px; min-width:0;">
+                                    <span class="shift-stamp" style="font-size:12px; color:var(--text-muted);">#${t.id}</span>
+                                    <h4 style="font-size:15px; font-weight:500;"><bdi>${this.escapeHTML(t.protocol_name)}</bdi></h4>
+                                </div>
+                                <span class="status-badge badge-${this.escapeHTML(t.status)}">${this.escapeHTML(i18n.t(`task_status_${t.status}`))}</span>
                             </div>
-                            <div style="font-size:13px; color:var(--text-secondary); margin-top:8px;">
-                                📍 <b>${this.escapeHTML(t.node_name)}</b>
+                            <div class="task-meta-item" style="font-size:13px; color:var(--text-secondary); margin-top:8px;">
+                                ${Icons.mapPin(14)} <span><bdi>${this.escapeHTML(t.node_name)}</bdi></span>
                             </div>
                             
-                            <div style="margin-top:12px; font-size:12px; display:flex; flex-wrap:wrap; gap:16px; color:var(--text-muted);">
-                                ${t.worker_name ? `<div>👷 ${this.escapeHTML(t.worker_name)}</div>` : ''}
-                                ${t.supervisor_name ? `<div>📋 By: ${this.escapeHTML(t.supervisor_name)}</div>` : ''}
-                                <div>📅 Created: ${this.escapeHTML(new Date(t.created_at).toLocaleDateString(i18n.currentLang))}</div>
+                            <div class="task-meta-row">
+                                ${t.worker_name ? `<div class="task-meta-item">${Icons.user(13)} <bdi>${this.escapeHTML(t.worker_name)}</bdi></div>` : ''}
+                                ${t.supervisor_name ? `<div class="task-meta-item">${Icons.tasks(13)} <bdi>${this.escapeHTML(t.supervisor_name)}</bdi></div>` : ''}
+                                <div class="task-meta-item mono-num">${Icons.calendar(13)} ${this.escapeHTML(new Date(t.created_at).toLocaleDateString(i18n.currentLang))}</div>
                             </div>
                             
                             ${locationImageHTML}
@@ -3747,79 +3812,62 @@ const App = {
         }
 
         container.innerHTML = `
-            <h2 data-i18n="nav_reports" style="margin-bottom:16px;">Reports & Analytics</h2>
-
             <!-- Reports Filters Inline Toolbar -->
             <div class="glass-panel mb-24" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:16px; padding:12px 20px;">
                 <div style="display:flex; align-items:center; gap:16px; flex-wrap:wrap; flex:1;">
                     <div style="display:flex; align-items:center; gap:8px;">
-                        <label style="font-size:12px; font-weight:600; color:var(--text-secondary); white-space:nowrap; margin:0;" data-i18n="start_date">Start Date</label>
-                        <input type="date" id="rep-start-date" class="form-control" style="padding: 6px 12px; height: 38px; width:auto; margin:0;">
+                        <label style="font-size:13px; color:var(--text-secondary); white-space:nowrap; margin:0;" data-i18n="start_date">Start Date</label>
+                        <input type="date" id="rep-start-date" class="form-control" style="width:auto; margin:0;">
                     </div>
                     <div style="display:flex; align-items:center; gap:8px;">
-                        <label style="font-size:12px; font-weight:600; color:var(--text-secondary); white-space:nowrap; margin:0;" data-i18n="end_date">End Date</label>
-                        <input type="date" id="rep-end-date" class="form-control" style="padding: 6px 12px; height: 38px; width:auto; margin:0;">
+                        <label style="font-size:13px; color:var(--text-secondary); white-space:nowrap; margin:0;" data-i18n="end_date">End Date</label>
+                        <input type="date" id="rep-end-date" class="form-control" style="width:auto; margin:0;">
                     </div>
                     <div style="display:flex; gap:8px;">
-                        <button class="btn btn-primary" onclick="App.applyReportsFilters()" style="padding: 0 16px; height: 38px; display:flex; align-items:center; justify-content:center;" data-i18n="btn_filter">Filter</button>
-                        <button class="btn btn-secondary" onclick="App.resetReportsFilters()" style="padding: 0 16px; height: 38px; display:flex; align-items:center; justify-content:center;" data-i18n="btn_reset">Reset</button>
+                        <button class="btn btn-primary btn-sm" onclick="App.applyReportsFilters()" data-i18n="btn_filter">Filter</button>
+                        <button class="btn btn-secondary btn-sm" onclick="App.resetReportsFilters()" data-i18n="btn_reset">Reset</button>
                     </div>
                 </div>
-                <button class="btn btn-primary" onclick="App.exportReportsToExcel()" data-i18n="btn_export_excel" style="display:flex; align-items:center; gap:8px; height: 38px; padding: 0 16px;">
-                    📊 Export to Excel
+                <button class="btn btn-secondary btn-sm" onclick="App.exportReportsToExcel()">
+                    ${Icons.download(15)} <span data-i18n="btn_export_excel">Export to Excel</span>
                 </button>
             </div>
 
-            <!-- KPI Summary Cards Row -->
-            <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap:20px; margin-bottom:24px;">
-                <!-- Card 1: Avg Clean Duration -->
-                <div class="glass-panel" style="display:flex; justify-content:space-between; align-items:center; padding:20px 24px;">
-                    <div style="display:flex; flex-direction:column; gap:6px;">
-                        <span style="font-size:12px; color:var(--text-secondary); text-transform:uppercase; letter-spacing:0.5px; font-weight:700;" data-i18n="kpi_avg_duration">Avg Clean Duration</span>
-                        <span id="kpi-avg-duration" style="font-size:26px; font-weight:800; color:var(--info);">Loading...</span>
-                    </div>
-                    <div style="width:48px; height:48px; border-radius:50%; background:var(--info-glow); border:1px solid var(--info); display:flex; align-items:center; justify-content:center; font-size:22px; flex-shrink:0;">⏱️</div>
+            <!-- KPI Summary Row (Numbers Only, Tabular Mono) -->
+            <div class="reports-kpi-row">
+                <div class="kpi-card">
+                    <span class="kpi-label" data-i18n="kpi_avg_duration">Avg Clean Duration</span>
+                    <span id="kpi-avg-duration" class="kpi-value">—</span>
                 </div>
-                <!-- Card 2: Validation Pass Rate -->
-                <div class="glass-panel" style="display:flex; justify-content:space-between; align-items:center; padding:20px 24px;">
-                    <div style="display:flex; flex-direction:column; gap:6px;">
-                        <span style="font-size:12px; color:var(--text-secondary); text-transform:uppercase; letter-spacing:0.5px; font-weight:700;" data-i18n="kpi_pass_rate">Validation Pass Rate</span>
-                        <span id="kpi-pass-rate" style="font-size:26px; font-weight:800; color:var(--success);">Loading...</span>
-                    </div>
-                    <div style="width:48px; height:48px; border-radius:50%; background:var(--success-glow); border:1px solid var(--success); display:flex; align-items:center; justify-content:center; font-size:22px; flex-shrink:0;">✅</div>
+                <div class="kpi-card">
+                    <span class="kpi-label" data-i18n="kpi_pass_rate">Validation Pass Rate</span>
+                    <span id="kpi-pass-rate" class="kpi-value accent">—</span>
                 </div>
-                <!-- Card 3: Completed Tasks -->
-                <div class="glass-panel" style="display:flex; justify-content:space-between; align-items:center; padding:20px 24px;">
-                    <div style="display:flex; flex-direction:column; gap:6px;">
-                        <span style="font-size:12px; color:var(--text-secondary); text-transform:uppercase; letter-spacing:0.5px; font-weight:700;" data-i18n="kpi_completed_tasks">Completed Tasks</span>
-                        <span id="kpi-completed-tasks" style="font-size:26px; font-weight:800; color:var(--primary);">Loading...</span>
-                    </div>
-                    <div style="width:48px; height:48px; border-radius:50%; background:var(--primary-glow); border:1px solid var(--primary); display:flex; align-items:center; justify-content:center; font-size:22px; flex-shrink:0;">📋</div>
+                <div class="kpi-card">
+                    <span class="kpi-label" data-i18n="kpi_completed_tasks">Completed Tasks</span>
+                    <span id="kpi-completed-tasks" class="kpi-value">—</span>
                 </div>
             </div>
-            
-            <div class="grid-2">
-                <div class="glass-panel">
-                    <h3 data-i18n="rep_productivity">Productivity (Worker Performance)</h3>
-                    <p style="font-size:13px; color:var(--text-secondary); margin-top:4px; margin-bottom:12px;" data-i18n="rep_productivity_desc">Average duration taken by each worker to complete tasks.</p>
-                    <div style="font-size: 12px; color: var(--text-muted); margin-bottom: 4px;" data-i18n="metric_avg_clean_time">Average Clean Time (mins)</div>
-                    <div class="chart-container" id="chart-worker-perf" style="padding-bottom: 30px;"></div>
-                </div>
-                
+
+            <!-- Asymmetric Reports Moment: 2fr Primary Chart + 1fr Compact Ranked List -->
+            <div class="reports-primary-grid">
                 <div class="glass-panel">
                     <h3 data-i18n="rep_machine_clean_time">Average Clean Times by Machine</h3>
                     <p style="font-size:13px; color:var(--text-secondary); margin-top:4px; margin-bottom:12px;" data-i18n="rep_machine_clean_time_desc">Comparison of sanitation cycle durations.</p>
-                    <div style="font-size: 12px; color: var(--text-muted); margin-bottom: 4px;" data-i18n="metric_avg_clean_time">Average Clean Time (mins)</div>
-                    <div class="chart-container" id="chart-machine-perf" style="padding-bottom: 30px;"></div>
+                    <div style="font-size:12px; color:var(--text-muted); margin-bottom:4px;" data-i18n="metric_avg_clean_time">Average Clean Time (mins)</div>
+                    <div class="chart-container" id="chart-machine-perf" style="padding-bottom: 32px;"></div>
                 </div>
-            </div>
-            
-            <div class="mt-24">
-                <div class="glass-panel">
-                    <h3 data-i18n="rep_supervisor_perf">Assigned Tasks by Supervisor</h3>
-                    <p style="font-size:13px; color:var(--text-secondary); margin-top:4px; margin-bottom:12px;" data-i18n="rep_supervisor_perf_desc">Tasks delegated per supervisor.</p>
-                    <div style="font-size: 12px; color: var(--text-muted); margin-bottom: 4px;" data-i18n="metric_tasks_assigned">Tasks Assigned</div>
-                    <div class="chart-container" id="chart-supervisor-perf" style="padding-bottom: 30px;"></div>
+
+                <div class="glass-panel" style="display:flex; flex-direction:column; gap:20px;">
+                    <div>
+                        <h3 data-i18n="rep_productivity">Productivity (Worker Performance)</h3>
+                        <p style="font-size:13px; color:var(--text-secondary); margin-top:4px;" data-i18n="rep_productivity_desc">Average duration taken by each worker.</p>
+                        <div id="chart-worker-perf"></div>
+                    </div>
+                    <div style="border-top:1px solid var(--border-color); padding-top:16px;">
+                        <h3 data-i18n="rep_supervisor_perf">Assigned Tasks by Supervisor</h3>
+                        <div id="chart-supervisor-perf"></div>
+                    </div>
                 </div>
             </div>
             
@@ -3834,7 +3882,6 @@ const App = {
         try {
             const stats = await API.getReports(filters);
 
-            // 1. Populate KPI Cards
             const avgDurationEl = document.getElementById('kpi-avg-duration');
             const passRateEl = document.getElementById('kpi-pass-rate');
             const completedEl = document.getElementById('kpi-completed-tasks');
@@ -3843,23 +3890,22 @@ const App = {
             if (passRateEl) passRateEl.textContent = `${stats.validation_rate}%`;
             if (completedEl) completedEl.textContent = `${stats.status_counts.completed || 0}`;
 
-            // 2. Render Worker Performance Chart
-            this.renderBarChart('chart-worker-perf', stats.worker_performance.map(w => ({
-                label: w.name,
-                value: w.avg_time
-            })));
-
-            // 3. Render Machine Performance Chart
+            // Primary wide bar chart: Machine cycle durations
             this.renderBarChart('chart-machine-perf', stats.machine_performance.map(m => ({
                 label: m.name,
                 value: m.avg_time
             })));
 
-            // 4. Render Supervisor Performance Chart
-            this.renderBarChart('chart-supervisor-perf', stats.supervisor_performance.map(s => ({
+            // Compact ranked lists: Worker & Supervisor breakdown
+            this.renderRankedList('chart-worker-perf', stats.worker_performance.map(w => ({
+                label: w.name,
+                value: w.avg_time
+            })), i18n.t('min_label'));
+
+            this.renderRankedList('chart-supervisor-perf', stats.supervisor_performance.map(s => ({
                 label: s.name,
                 value: s.tasks_assigned
-            })));
+            })), '');
 
         } catch (err) {
             this.showToast(err.message, 'error');
