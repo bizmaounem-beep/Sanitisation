@@ -11,6 +11,7 @@ CREATE TABLE IF NOT EXISTS users (
     is_approved INTEGER DEFAULT 1,
     is_active INTEGER DEFAULT 1,
     language TEXT DEFAULT 'en',
+    phone TEXT,
     profile_image TEXT,
     reset_code TEXT,
     reset_code_expires DATETIME,
@@ -142,6 +143,12 @@ CREATE TABLE IF NOT EXISTS sessions (
     user_json TEXT NOT NULL,
     last_activity TEXT NOT NULL,
     created_at TEXT NOT NULL
+);
+
+-- 11. Application Settings Table (WAHA WhatsApp integration, etc.)
+CREATE TABLE IF NOT EXISTS app_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
 );
 
 

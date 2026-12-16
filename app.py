@@ -28,6 +28,17 @@ from utils.report_service import (
     ALERT_FONT,
     THIN_BORDER,
 )
+from utils.waha_service import (
+    load_waha_settings,
+    save_waha_settings,
+    check_waha_status,
+    send_whatsapp_text,
+    dispatch_whatsapp_messages,
+    build_task_assigned_msg,
+    build_task_submitted_msg,
+    build_task_validated_msg,
+    build_low_stock_msg,
+)
 
 # --- Configure structured logging (must happen before Flask app init) ---
 configure_logging()
@@ -114,6 +125,7 @@ def init_db():
             # Declarative idempotent schema migrations
             migrations = {
                 'users': [
+                    ('phone', 'TEXT'),
                     ('profile_image', 'TEXT'),
                     ('reset_code', 'TEXT'),
                     ('reset_code_expires', 'DATETIME'),
@@ -152,6 +164,12 @@ def init_db():
                     user_json TEXT NOT NULL,
                     last_activity TEXT NOT NULL,
                     created_at TEXT NOT NULL
+                )
+            """)
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS app_settings (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
                 )
             """)
             db.commit()
@@ -381,6 +399,7 @@ def auth_login():
             'name': user['name'],
             'role': user['role'],
             'language': user['language'],
+            'phone': user['phone'],
             'profile_image': user['profile_image']
         }
         sess = make_session(user_data)
@@ -559,7 +578,7 @@ def users_list_create():
     current_user = get_current_user()
     
     if request.method == 'GET':
-        rows = db.execute("SELECT id, username, name, role, is_approved, is_active, profile_image, reset_requested, created_at FROM users").fetchall()
+        rows = db.execute("SELECT id, username, name, role, phone, is_approved, is_active, profile_image, reset_requested, created_at FROM users").fetchall()
         return jsonify([dict(r) for r in rows])
         
     # POST
@@ -568,6 +587,7 @@ def users_list_create():
     password = data.get('password')
     name = data.get('name')
     role = data.get('role')
+    phone = (data.get('phone') or '').strip() or None
     
     if not username or not password or not name or not role:
         return jsonify({'message': 'Missing required user fields'}), 400
@@ -578,8 +598,8 @@ def users_list_create():
         
     hashed_pwd = generate_password_hash(password)
     db.execute(
-        "INSERT INTO users (username, password, name, role, is_approved) VALUES (?, ?, ?, ?, 1)",
-        (username, hashed_pwd, name, role)
+        "INSERT INTO users (username, password, name, role, phone, is_approved) VALUES (?, ?, ?, ?, ?, 1)",
+        (username, hashed_pwd, name, role, phone)
     )
     log_audit(current_user['id'], current_user['username'], current_user['role'], 'CREATE_USER', f"Created user {username} ({role})")
     db.commit()
@@ -602,6 +622,7 @@ def users_update_delete(user_id):
         role = data.get('role', user['role'])
         is_active = data.get('is_active', user['is_active'])
         password = data.get('password')
+        phone = (data.get('phone').strip() or None) if 'phone' in data and data.get('phone') is not None else user['phone']
         profile_image_b64 = data.get('profile_image')
         
         updated_username = username.strip() if username else user['username']
@@ -620,11 +641,11 @@ def users_update_delete(user_id):
             
         if password:
             hashed_pwd = generate_password_hash(password)
-            db.execute("UPDATE users SET username=?, name=?, role=?, is_active=?, password=?, profile_image=? WHERE id=?", 
-                       (updated_username, name, role, is_active, hashed_pwd, profile_image_fn, user_id))
+            db.execute("UPDATE users SET username=?, name=?, role=?, phone=?, is_active=?, password=?, profile_image=? WHERE id=?", 
+                       (updated_username, name, role, phone, is_active, hashed_pwd, profile_image_fn, user_id))
         else:
-            db.execute("UPDATE users SET username=?, name=?, role=?, is_active=?, profile_image=? WHERE id=?", 
-                       (updated_username, name, role, is_active, profile_image_fn, user_id))
+            db.execute("UPDATE users SET username=?, name=?, role=?, phone=?, is_active=?, profile_image=? WHERE id=?", 
+                       (updated_username, name, role, phone, is_active, profile_image_fn, user_id))
         db.commit()
         
         # Update active sessions if any exist for the modified user
@@ -636,6 +657,7 @@ def users_update_delete(user_id):
                 'name': fresh_user['name'],
                 'role': fresh_user['role'],
                 'language': fresh_user['language'],
+                'phone': fresh_user['phone'],
                 'profile_image': fresh_user['profile_image']
             }
             for token, session in ACTIVE_SESSIONS.items():
@@ -721,6 +743,7 @@ def update_profile():
         
     updated_name = name if name else db_user['name']
     updated_username = username.strip() if username else db_user['username']
+    updated_phone = (data.get('phone').strip() or None) if 'phone' in data and data.get('phone') is not None else db_user['phone']
     updated_profile_image = db_user['profile_image']
     
     if not updated_username:
@@ -737,11 +760,11 @@ def update_profile():
         
     if password:
         hashed_pwd = generate_password_hash(password)
-        db.execute("UPDATE users SET username = ?, name = ?, password = ?, profile_image = ? WHERE id = ?",
-                   (updated_username, updated_name, hashed_pwd, updated_profile_image, user['id']))
+        db.execute("UPDATE users SET username = ?, name = ?, phone = ?, password = ?, profile_image = ? WHERE id = ?",
+                   (updated_username, updated_name, updated_phone, hashed_pwd, updated_profile_image, user['id']))
     else:
-        db.execute("UPDATE users SET username = ?, name = ?, profile_image = ? WHERE id = ?",
-                   (updated_username, updated_name, updated_profile_image, user['id']))
+        db.execute("UPDATE users SET username = ?, name = ?, phone = ?, profile_image = ? WHERE id = ?",
+                   (updated_username, updated_name, updated_phone, updated_profile_image, user['id']))
                    
     db.commit()
     
@@ -752,6 +775,7 @@ def update_profile():
         'name': updated_name,
         'role': user['role'],
         'language': user['language'],
+        'phone': updated_phone,
         'profile_image': updated_profile_image
     }
     
@@ -1032,6 +1056,31 @@ def inventory_update_delete(item_id):
     db.commit()
     return jsonify({'message': 'Inventory item removed successfully'})
 
+def _notify_low_stock_if_needed(db, item_ids):
+    """Send WAHA low-stock alerts to coordinators/supervisors for items at or below threshold."""
+    if not item_ids:
+        return
+    settings = load_waha_settings(db)
+    if settings.get('waha_enabled') != '1' or settings.get('waha_notify_low_stock') != '1':
+        return
+    ph = ','.join('?' * len(item_ids))
+    low_items = db.execute(
+        f"SELECT name, stock, min_stock, unit FROM inventory WHERE id IN ({ph}) AND is_active = 1 AND stock <= min_stock",
+        list(item_ids),
+    ).fetchall()
+    if not low_items:
+        return
+    recipients = db.execute(
+        "SELECT phone, language FROM users WHERE role IN ('coordinator', 'supervisor') AND is_active = 1 AND phone IS NOT NULL AND phone != ''"
+    ).fetchall()
+    messages = []
+    for item in low_items:
+        for r in recipients:
+            msg = build_low_stock_msg(r['language'] or 'en', item['name'], item['stock'], item['min_stock'], item['unit'])
+            messages.append((r['phone'], msg))
+    dispatch_whatsapp_messages(settings, messages)
+
+
 @app.route('/api/inventory/<int:item_id>/adjust', methods=['POST'])
 @login_required(['coordinator', 'supervisor'])
 def inventory_adjust_stock(item_id):
@@ -1057,6 +1106,8 @@ def inventory_adjust_stock(item_id):
     )
     log_audit(current_user['id'], current_user['username'], current_user['role'], 'ADJUST_STOCK', f"Adjusted {item['name']} by {qty}")
     db.commit()
+    if qty < 0:
+        _notify_low_stock_if_needed(db, [item_id])
     return jsonify({'message': 'Stock adjusted successfully'})
 
 @app.route('/api/inventory/logs', methods=['GET'])
@@ -1168,12 +1219,29 @@ def tasks_list_create():
         
     fn_location = save_base64_image(photo_location_b64, 'location') if photo_location_b64 else None
     
-    db.execute(
+    cursor = db.execute(
         "INSERT INTO tasks (protocol_id, worker_id, supervisor_id, node_id, status, photo_location) VALUES (?, ?, ?, ?, 'assigned', ?)",
         (protocol_id, worker_id, current_user['id'], node_id, fn_location)
     )
+    new_task_id = cursor.lastrowid
     log_audit(current_user['id'], current_user['username'], current_user['role'], 'CREATE_TASK', f"Assigned protocol {protocol_id} on node {node_id} to worker {worker_id}")
     db.commit()
+
+    # WAHA notification: Task assigned to worker
+    settings = load_waha_settings(db)
+    if settings.get('waha_enabled') == '1' and settings.get('waha_notify_assigned') == '1':
+        worker_row = db.execute("SELECT phone, language FROM users WHERE id = ?", (worker_id,)).fetchone()
+        if worker_row and worker_row['phone']:
+            proto_row = db.execute("SELECT name, name_fr, name_ar FROM protocols WHERE id = ?", (protocol_id,)).fetchone()
+            node_row = db.execute("SELECT name FROM facility_nodes WHERE id = ?", (node_id,)).fetchone()
+            lang = worker_row['language'] or 'en'
+            p_name = (proto_row['name_fr'] if lang == 'fr' and proto_row and proto_row['name_fr']
+                      else proto_row['name_ar'] if lang == 'ar' and proto_row and proto_row['name_ar']
+                      else (proto_row['name'] if proto_row else f'Protocol #{protocol_id}'))
+            n_name = node_row['name'] if node_row else f'Node #{node_id}'
+            msg = build_task_assigned_msg(lang, new_task_id, p_name, n_name, current_user['name'])
+            dispatch_whatsapp_messages(settings, [(worker_row['phone'], msg)])
+
     return jsonify({'message': 'Task created and assigned successfully'})
 
 
@@ -1307,6 +1375,31 @@ def task_submit(task_id):
     )
     log_audit(current_user['id'], current_user['username'], current_user['role'], 'SUBMIT_TASK', f"Task #{task_id} completed and submitted for validation")
     db.commit()
+
+    # WAHA notifications: Task submitted for validation + Low stock alerts
+    settings = load_waha_settings(db)
+    if settings.get('waha_enabled') == '1' and settings.get('waha_notify_submitted') == '1':
+        proto_row = db.execute("SELECT name, name_fr, name_ar FROM protocols WHERE id = ?", (task['protocol_id'],)).fetchone()
+        node_row = db.execute("SELECT name FROM facility_nodes WHERE id = ?", (task['node_id'],)).fetchone()
+        n_name = node_row['name'] if node_row else f"Node #{task['node_id']}"
+        recipients = db.execute(
+            "SELECT DISTINCT phone, language FROM users "
+            "WHERE is_active = 1 AND phone IS NOT NULL AND phone != '' "
+            "AND (role = 'validator' OR id = ?)",
+            (task['supervisor_id'],)
+        ).fetchall()
+        messages = []
+        for r in recipients:
+            lang = r['language'] or 'en'
+            p_name = (proto_row['name_fr'] if lang == 'fr' and proto_row and proto_row['name_fr']
+                      else proto_row['name_ar'] if lang == 'ar' and proto_row and proto_row['name_ar']
+                      else (proto_row['name'] if proto_row else f"Protocol #{task['protocol_id']}"))
+            messages.append((r['phone'], build_task_submitted_msg(lang, task_id, p_name, n_name, current_user['name'])))
+        dispatch_whatsapp_messages(settings, messages)
+
+    consumed_ids = [c['item_id'] for c in consumptions if float(c.get('quantity', 0)) > 0]
+    _notify_low_stock_if_needed(db, consumed_ids)
+
     return jsonify({'message': 'Task submitted for validation successfully'})
 
 @app.route('/api/tasks/<int:task_id>/validate', methods=['POST'])
@@ -1327,7 +1420,6 @@ def task_validate(task_id):
         db.execute("UPDATE tasks SET status = 'completed', rejection_reason = NULL WHERE id = ?", (task_id,))
         log_audit(current_user['id'], current_user['username'], current_user['role'], 'VALIDATE_TASK_APPROVE', f"Task #{task_id} approved by validation")
         db.commit()
-        return jsonify({'message': 'Task approved successfully'})
     else:
         if not rejection_reason:
             return jsonify({'message': 'Rejection reason is required'}), 400
@@ -1335,7 +1427,23 @@ def task_validate(task_id):
         db.execute("UPDATE tasks SET status = 'rejected', rejection_reason = ? WHERE id = ?", (rejection_reason, task_id))
         log_audit(current_user['id'], current_user['username'], current_user['role'], 'VALIDATE_TASK_REJECT', f"Task #{task_id} rejected. Reason: {rejection_reason}")
         db.commit()
-        return jsonify({'message': 'Task rejected and returned to worker'})
+
+    # WAHA notification: Task approved or rejected -> worker
+    settings = load_waha_settings(db)
+    if settings.get('waha_enabled') == '1' and settings.get('waha_notify_validated') == '1':
+        worker_row = db.execute("SELECT phone, language FROM users WHERE id = ?", (task['worker_id'],)).fetchone()
+        if worker_row and worker_row['phone']:
+            proto_row = db.execute("SELECT name, name_fr, name_ar FROM protocols WHERE id = ?", (task['protocol_id'],)).fetchone()
+            node_row = db.execute("SELECT name FROM facility_nodes WHERE id = ?", (task['node_id'],)).fetchone()
+            lang = worker_row['language'] or 'en'
+            p_name = (proto_row['name_fr'] if lang == 'fr' and proto_row and proto_row['name_fr']
+                      else proto_row['name_ar'] if lang == 'ar' and proto_row and proto_row['name_ar']
+                      else (proto_row['name'] if proto_row else f"Protocol #{task['protocol_id']}"))
+            n_name = node_row['name'] if node_row else f"Node #{task['node_id']}"
+            msg = build_task_validated_msg(lang, task_id, p_name, n_name, bool(approved), rejection_reason)
+            dispatch_whatsapp_messages(settings, [(worker_row['phone'], msg)])
+
+    return jsonify({'message': 'Task approved successfully' if approved else 'Task rejected and returned to worker'})
 
 # --- Reports & Analytics API ---
 @app.route('/api/reports', methods=['GET'])
@@ -1578,6 +1686,86 @@ def export_tasks_excel():
     log_audit(current_user['id'], current_user['username'], current_user['role'], 'EXPORT_TASKS', 'Exported sanitation tasks to Excel')
     db.commit()
     return send_workbook(wb, f"Sanitation_Tasks_{timestamp}.xlsx")
+
+
+@app.route('/api/settings/waha', methods=['GET', 'PUT'])
+@login_required(['coordinator'])
+def waha_settings_api():
+    db = get_db()
+    current_user = get_current_user()
+
+    if request.method == 'GET':
+        s = load_waha_settings(db)
+        return jsonify({
+            'waha_enabled': s['waha_enabled'] == '1',
+            'waha_url': s['waha_url'],
+            'waha_session': s['waha_session'],
+            'has_api_key': bool(s['waha_api_key']),
+            'waha_notify_assigned': s['waha_notify_assigned'] == '1',
+            'waha_notify_submitted': s['waha_notify_submitted'] == '1',
+            'waha_notify_validated': s['waha_notify_validated'] == '1',
+            'waha_notify_low_stock': s['waha_notify_low_stock'] == '1',
+        })
+
+    data = request.json or {}
+    updates = {
+        'waha_enabled': bool(data.get('waha_enabled', False)),
+        'waha_url': (data.get('waha_url') or 'http://localhost:3000').strip(),
+        'waha_session': (data.get('waha_session') or 'default').strip(),
+        'waha_notify_assigned': bool(data.get('waha_notify_assigned', True)),
+        'waha_notify_submitted': bool(data.get('waha_notify_submitted', True)),
+        'waha_notify_validated': bool(data.get('waha_notify_validated', True)),
+        'waha_notify_low_stock': bool(data.get('waha_notify_low_stock', True)),
+    }
+    # Only overwrite API key if provided (empty string keeps existing unless clear_api_key is set)
+    if data.get('clear_api_key'):
+        updates['waha_api_key'] = ''
+    elif data.get('waha_api_key'):
+        updates['waha_api_key'] = data['waha_api_key'].strip()
+
+    saved = save_waha_settings(db, updates)
+    log_audit(current_user['id'], current_user['username'], current_user['role'], 'UPDATE_WAHA_SETTINGS', f"Updated WAHA WhatsApp settings (enabled={saved['waha_enabled'] == '1'})")
+    db.commit()
+    return jsonify({
+        'message': 'WAHA settings saved successfully',
+        'waha_enabled': saved['waha_enabled'] == '1',
+        'waha_url': saved['waha_url'],
+        'waha_session': saved['waha_session'],
+        'has_api_key': bool(saved['waha_api_key']),
+        'waha_notify_assigned': saved['waha_notify_assigned'] == '1',
+        'waha_notify_submitted': saved['waha_notify_submitted'] == '1',
+        'waha_notify_validated': saved['waha_notify_validated'] == '1',
+        'waha_notify_low_stock': saved['waha_notify_low_stock'] == '1',
+    })
+
+
+@app.route('/api/settings/waha/status', methods=['GET'])
+@login_required(['coordinator'])
+def waha_status_api():
+    db = get_db()
+    settings = load_waha_settings(db)
+    return jsonify(check_waha_status(settings))
+
+
+@app.route('/api/settings/waha/test', methods=['POST'])
+@login_required(['coordinator'])
+def waha_test_message_api():
+    db = get_db()
+    current_user = get_current_user()
+    data = request.json or {}
+    phone = (data.get('phone') or '').strip()
+    message = (data.get('message') or 'Test message from Sanitation Operations (WAHA connected).').strip()
+
+    if not phone:
+        return jsonify({'message': 'Recipient WhatsApp phone number is required'}), 400
+
+    settings = load_waha_settings(db)
+    ok, detail = send_whatsapp_text(settings, phone, message)
+    log_audit(current_user['id'], current_user['username'], current_user['role'], 'TEST_WAHA_MESSAGE', f"Test WhatsApp to {phone}: {'OK' if ok else detail}")
+    db.commit()
+    if ok:
+        return jsonify({'success': True, 'message': 'Test WhatsApp message sent'})
+    return jsonify({'success': False, 'message': detail}), 502
 
 
 @app.route('/api/backup', methods=['POST'])

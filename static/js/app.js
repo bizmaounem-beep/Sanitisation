@@ -88,6 +88,7 @@ const App = {
 
         document.getElementById('profile-name').value = user.name;
         document.getElementById('profile-username').value = user.username;
+        document.getElementById('profile-phone').value = user.phone || '';
         document.getElementById('profile-password').value = '';
         document.getElementById('profile-confirm-password').value = '';
         document.getElementById('profile-photo-data').value = '';
@@ -102,6 +103,7 @@ const App = {
         e.preventDefault();
         const name = document.getElementById('profile-name').value;
         const username = document.getElementById('profile-username').value.trim();
+        const phone = document.getElementById('profile-phone').value.trim();
         const password = document.getElementById('profile-password').value;
         const confirmPassword = document.getElementById('profile-confirm-password').value;
         const profile_image = document.getElementById('profile-photo-data').value;
@@ -116,7 +118,7 @@ const App = {
             return;
         }
 
-        const payload = { name, username };
+        const payload = { name, username, phone };
         if (password) payload.password = password;
         if (profile_image) payload.profile_image = profile_image;
 
@@ -657,6 +659,10 @@ const App = {
                         <div class="form-group">
                             <label data-i18n="username">Username</label>
                             <input type="text" id="profile-username" class="form-control" required>
+                        </div>
+                        <div class="form-group">
+                            <label data-i18n="phone_label">WhatsApp Phone</label>
+                            <input type="tel" id="profile-phone" class="form-control" dir="ltr" placeholder="+212600000000">
                         </div>
                         <div class="form-group">
                             <label data-i18n="password">New Password (leave blank to keep current)</label>
@@ -1225,6 +1231,10 @@ const App = {
                             <input type="text" id="user-username" class="form-control" required>
                         </div>
                         <div class="form-group">
+                            <label data-i18n="phone_label">WhatsApp Phone</label>
+                            <input type="tel" id="user-phone" class="form-control" dir="ltr" placeholder="+212600000000">
+                        </div>
+                        <div class="form-group">
                             <label data-i18n="password">Password</label>
                             <input type="password" id="user-password" class="form-control" required>
                         </div>
@@ -1281,6 +1291,10 @@ const App = {
                             <input type="text" id="edit-user-username" class="form-control" required>
                         </div>
                         <div class="form-group">
+                            <label data-i18n="phone_label">WhatsApp Phone</label>
+                            <input type="tel" id="edit-user-phone" class="form-control" dir="ltr" placeholder="+212600000000">
+                        </div>
+                        <div class="form-group">
                             <label data-i18n="password">New Password (leave blank to keep current)</label>
                             <input type="password" id="edit-user-password" class="form-control" placeholder="new password">
                         </div>
@@ -1322,7 +1336,7 @@ const App = {
                             ${this.renderAvatar(u, 'avatar-sm')}
                             <div style="display:flex; flex-direction:column;">
                                 <div style="font-weight:500;"><bdi>${this.escapeHTML(u.name)}</bdi></div>
-                                <div style="font-size:12px; color:var(--text-secondary);"><bdi dir="ltr">@${this.escapeHTML(u.username)}</bdi></div>
+                                <div style="font-size:12px; color:var(--text-secondary);"><bdi dir="ltr">@${this.escapeHTML(u.username)}</bdi>${u.phone ? ` · <span class="mono-num"><bdi dir="ltr">${this.escapeHTML(u.phone)}</bdi></span>` : ''}</div>
                             </div>
                         </div>
                     </td>
@@ -1529,11 +1543,12 @@ const App = {
         e.preventDefault();
         const name = document.getElementById('user-name').value;
         const username = document.getElementById('user-username').value;
+        const phone = document.getElementById('user-phone').value.trim();
         const password = document.getElementById('user-password').value;
         const role = document.getElementById('user-role').value;
 
         try {
-            await API.createUser({ name, username, password, role });
+            await API.createUser({ name, username, phone, password, role });
             this.showToast("User account created successfully");
             this.renderUsersView();
         } catch (err) {
@@ -1548,6 +1563,7 @@ const App = {
         document.getElementById('edit-user-id').value = user.id;
         document.getElementById('edit-user-name').value = user.name;
         document.getElementById('edit-user-username').value = user.username;
+        document.getElementById('edit-user-phone').value = user.phone || '';
         document.getElementById('edit-user-password').value = '';
         document.getElementById('edit-user-role').value = user.role;
 
@@ -1563,6 +1579,7 @@ const App = {
         const id = document.getElementById('edit-user-id').value;
         const name = document.getElementById('edit-user-name').value;
         const username = document.getElementById('edit-user-username').value.trim();
+        const phone = document.getElementById('edit-user-phone').value.trim();
         const password = document.getElementById('edit-user-password').value;
         const role = document.getElementById('edit-user-role').value;
         const profile_image = document.getElementById('edit-user-photo-data').value;
@@ -1572,7 +1589,7 @@ const App = {
             return;
         }
 
-        const payload = { name, username, role };
+        const payload = { name, username, phone, role };
         if (password) {
             payload.password = password;
         }
@@ -3801,11 +3818,67 @@ const App = {
         let backupSettingsHTML = '';
         if (role === 'coordinator') {
             backupSettingsHTML = `
-                <div class="glass-panel mt-24">
-                    <h3 data-i18n="backup_title">System Administration & Backup</h3>
-                    <p data-i18n="backup_desc" style="color:var(--text-secondary); margin-top:8px; font-size:14px;">Trigger manual database snapshots locally. Automated backups run every 24 hours.</p>
-                    <div class="mt-24">
-                        <button class="btn btn-primary" onclick="App.triggerManualBackup()" data-i18n="btn_backup_now">Backup SQLite Database Now</button>
+                <div class="grid-2 mt-24">
+                    <div class="glass-panel">
+                        <div class="flex-between" style="margin-bottom:12px;">
+                            <div style="display:flex; align-items:center; gap:8px;">
+                                ${Icons.messageSquare(16)}
+                                <h3 data-i18n="waha_title">WhatsApp Notifications (WAHA)</h3>
+                            </div>
+                            <span id="waha-status-badge" class="status-badge badge-assigned">—</span>
+                        </div>
+                        <p data-i18n="waha_desc" style="color:var(--text-secondary); font-size:13px; margin-bottom:16px;">Send real-time WhatsApp alerts over your local WAHA gateway.</p>
+                        <form id="waha-settings-form" onsubmit="App.handleSaveWahaSettings(event)">
+                            <div class="form-group">
+                                <label class="step-checklist-item" style="margin:0;">
+                                    <input type="checkbox" id="waha-enabled" class="step-checklist-checkbox">
+                                    <span data-i18n="waha_enable" style="color:var(--text-primary);">Enable WhatsApp notifications</span>
+                                </label>
+                            </div>
+                            <div class="grid-2" style="gap:12px;">
+                                <div class="form-group" style="margin-bottom:12px;">
+                                    <label data-i18n="waha_url_label">WAHA Server URL</label>
+                                    <input type="url" id="waha-url" class="form-control" dir="ltr" placeholder="http://localhost:3000" required>
+                                </div>
+                                <div class="form-group" style="margin-bottom:12px;">
+                                    <label data-i18n="waha_session_label">Session Name</label>
+                                    <input type="text" id="waha-session" class="form-control" dir="ltr" placeholder="default" required>
+                                </div>
+                            </div>
+                            <div class="form-group" style="margin-bottom:12px;">
+                                <label data-i18n="waha_api_key_label">API Key (optional)</label>
+                                <input type="password" id="waha-api-key" class="form-control" dir="ltr" placeholder="Leave blank to keep saved key">
+                            </div>
+                            <div class="form-group" style="margin-bottom:16px;">
+                                <label data-i18n="waha_events_label">Notification Events</label>
+                                <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap:6px; margin-top:4px;">
+                                    <label class="step-checklist-item" style="margin:0;"><input type="checkbox" id="waha-ev-assigned" class="step-checklist-checkbox"><span data-i18n="waha_ev_assigned">Task assigned to worker</span></label>
+                                    <label class="step-checklist-item" style="margin:0;"><input type="checkbox" id="waha-ev-submitted" class="step-checklist-checkbox"><span data-i18n="waha_ev_submitted">Task submitted for validation</span></label>
+                                    <label class="step-checklist-item" style="margin:0;"><input type="checkbox" id="waha-ev-validated" class="step-checklist-checkbox"><span data-i18n="waha_ev_validated">Task approved or rejected</span></label>
+                                    <label class="step-checklist-item" style="margin:0;"><input type="checkbox" id="waha-ev-low-stock" class="step-checklist-checkbox"><span data-i18n="waha_ev_low_stock">Low stock alerts</span></label>
+                                </div>
+                            </div>
+                            <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:16px;">
+                                <button type="submit" class="btn btn-primary btn-sm" data-i18n="waha_btn_save">Save WAHA Settings</button>
+                                <button type="button" class="btn btn-secondary btn-sm" onclick="App.handleCheckWahaStatus()" data-i18n="waha_btn_check">Check Connection</button>
+                            </div>
+                        </form>
+                        <div style="border-top:1px solid var(--border-color); padding-top:12px; display:flex; gap:8px; flex-wrap:wrap;">
+                            <input type="tel" id="waha-test-phone" class="form-control" dir="ltr" style="flex:1; min-width:160px;" data-i18n="waha_test_placeholder" placeholder="+212600000000">
+                            <button type="button" class="btn btn-secondary btn-sm" onclick="App.handleSendWahaTest()">
+                                ${Icons.send(14)} <span data-i18n="waha_btn_test">Send Test</span>
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="glass-panel" style="display:flex; flex-direction:column; justify-content:space-between;">
+                        <div>
+                            <h3 data-i18n="backup_title">System Administration & Backup</h3>
+                            <p data-i18n="backup_desc" style="color:var(--text-secondary); margin-top:8px; font-size:13px;">Trigger manual database snapshots locally. Automated backups run every 24 hours.</p>
+                        </div>
+                        <div class="mt-24">
+                            <button class="btn btn-primary" onclick="App.triggerManualBackup()" data-i18n="btn_backup_now">Backup SQLite Database Now</button>
+                        </div>
                     </div>
                 </div>
             `;
@@ -3875,7 +3948,93 @@ const App = {
         `;
 
         await this.loadReportsDataAndRender();
+        if (role === 'coordinator') {
+            await this.loadWahaSettingsIntoUI();
+        }
         i18n.translateDOM();
+    },
+
+    async loadWahaSettingsIntoUI() {
+        try {
+            const s = await API.getWahaSettings();
+            if (!s) return;
+            const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
+            const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = Boolean(v); };
+            setChk('waha-enabled', s.waha_enabled);
+            setVal('waha-url', s.waha_url || 'http://localhost:3000');
+            setVal('waha-session', s.waha_session || 'default');
+            const keyEl = document.getElementById('waha-api-key');
+            if (keyEl) {
+                keyEl.value = '';
+                keyEl.placeholder = s.has_api_key ? '•••••••• (saved)' : 'Optional WAHA X-Api-Key';
+            }
+            setChk('waha-ev-assigned', s.waha_notify_assigned);
+            setChk('waha-ev-submitted', s.waha_notify_submitted);
+            setChk('waha-ev-validated', s.waha_notify_validated);
+            setChk('waha-ev-low-stock', s.waha_notify_low_stock);
+            const testPhone = document.getElementById('waha-test-phone');
+            if (testPhone && !testPhone.value && this.state.currentUser?.phone) {
+                testPhone.value = this.state.currentUser.phone;
+            }
+        } catch (err) {
+            console.error('Failed to load WAHA settings:', err);
+        }
+    },
+
+    async handleSaveWahaSettings(e) {
+        e.preventDefault();
+        const payload = {
+            waha_enabled: document.getElementById('waha-enabled').checked,
+            waha_url: document.getElementById('waha-url').value.trim(),
+            waha_session: document.getElementById('waha-session').value.trim(),
+            waha_notify_assigned: document.getElementById('waha-ev-assigned').checked,
+            waha_notify_submitted: document.getElementById('waha-ev-submitted').checked,
+            waha_notify_validated: document.getElementById('waha-ev-validated').checked,
+            waha_notify_low_stock: document.getElementById('waha-ev-low-stock').checked,
+        };
+        const apiKey = document.getElementById('waha-api-key').value.trim();
+        if (apiKey) payload.waha_api_key = apiKey;
+
+        try {
+            await API.updateWahaSettings(payload);
+            this.showToast('WAHA settings saved', 'success');
+            await this.loadWahaSettingsIntoUI();
+        } catch (err) {
+            this.showToast(err.message, 'error');
+        }
+    },
+
+    async handleCheckWahaStatus() {
+        const badge = document.getElementById('waha-status-badge');
+        if (badge) badge.textContent = '...';
+        try {
+            const res = await API.getWahaStatus();
+            if (badge) {
+                badge.textContent = res.status || 'UNKNOWN';
+                badge.className = `status-badge ${res.connected ? 'badge-active' : 'badge-inactive'}`;
+            }
+            this.showToast(res.message, res.connected ? 'success' : 'warning');
+        } catch (err) {
+            if (badge) {
+                badge.textContent = 'ERROR';
+                badge.className = 'status-badge badge-inactive';
+            }
+            this.showToast(err.message, 'error');
+        }
+    },
+
+    async handleSendWahaTest() {
+        const phone = document.getElementById('waha-test-phone')?.value.trim();
+        if (!phone) {
+            this.showToast('Enter a WhatsApp phone number first', 'warning');
+            return;
+        }
+        try {
+            const res = await API.sendWahaTest(phone);
+            this.showToast(res.message || 'Test message sent', 'success');
+        } catch (err) {
+            this.showToast(err.message, 'error');
+        }
     },
 
     async loadReportsDataAndRender(filters = {}) {

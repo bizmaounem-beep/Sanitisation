@@ -344,6 +344,29 @@ const API = {
         });
     },
 
+    // --- WAHA WhatsApp Settings ---
+    async getWahaSettings() {
+        return this.request('/api/settings/waha');
+    },
+
+    async updateWahaSettings(settingsData) {
+        return this.request('/api/settings/waha', {
+            method: 'PUT',
+            body: JSON.stringify(settingsData)
+        });
+    },
+
+    async getWahaStatus() {
+        return this.request('/api/settings/waha/status');
+    },
+
+    async sendWahaTest(phone, message) {
+        return this.request('/api/settings/waha/test', {
+            method: 'POST',
+            body: JSON.stringify({ phone, message })
+        });
+    },
+
     async updateProfile(profileData) {
         const data = await this.request('/api/users/profile', {
             method: 'PUT',
@@ -354,6 +377,7 @@ const API = {
             if (user) {
                 user.name = data.user.name;
                 user.username = data.user.username;
+                user.phone = data.user.phone;
                 user.profile_image = data.user.profile_image;
                 localStorage.setItem('sms_user', JSON.stringify(user));
             }

@@ -1,0 +1,253 @@
+"""
+waha_service.py
+---------------
+Lightweight, zero-dependency HTTP client for self-hosted WAHA (WhatsApp HTTP API).
+Sends non-blocking background notifications so an offline WAHA container never
+interrupts factory sanitation operations.
+"""
+import json
+import os
+import re
+import threading
+import logging
+import urllib.request
+import urllib.error
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_WAHA_SETTINGS = {
+    'waha_enabled': '0',
+    'waha_url': os.environ.get('WAHA_URL', 'http://localhost:3000'),
+    'waha_api_key': os.environ.get('WAHA_API_KEY', ''),
+    'waha_session': os.environ.get('WAHA_SESSION', 'default'),
+    'waha_notify_assigned': '1',
+    'waha_notify_submitted': '1',
+    'waha_notify_validated': '1',
+    'waha_notify_low_stock': '1',
+}
+
+
+def format_chat_id(phone: str) -> str:
+    """Convert a phone number or group JID into a WAHA chatId."""
+    if not phone:
+        return ''
+    cleaned = phone.strip()
+    if cleaned.endswith('@c.us') or cleaned.endswith('@g.us'):
+        return cleaned
+    digits = re.sub(r'\D', '', cleaned)
+    if digits.startswith('00'):
+        digits = digits[2:]
+    if not digits:
+        return ''
+    return f'{digits}@c.us'
+
+
+def load_waha_settings(db) -> dict:
+    """Read WAHA configuration from app_settings with sensible defaults."""
+    settings = dict(DEFAULT_WAHA_SETTINGS)
+    try:
+        rows = db.execute(
+            "SELECT key, value FROM app_settings WHERE key LIKE 'waha_%'"
+        ).fetchall()
+        for r in rows:
+            settings[r['key']] = r['value']
+    except Exception as e:
+        logger.warning('Could not read WAHA settings: %s', e)
+    return settings
+
+
+def save_waha_settings(db, updates: dict) -> dict:
+    """Persist WAHA configuration keys to app_settings."""
+    allowed_keys = set(DEFAULT_WAHA_SETTINGS.keys())
+    for key, val in updates.items():
+        if key not in allowed_keys:
+            continue
+        if key == 'waha_api_key' and val is None:
+            continue
+        str_val = '1' if val is True else ('0' if val is False else str(val).strip())
+        db.execute(
+            "INSERT INTO app_settings (key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (key, str_val),
+        )
+    db.commit()
+    return load_waha_settings(db)
+
+
+def _waha_request(url: str, method: str = 'GET', api_key: str = '', payload: dict = None, timeout: int = 5):
+    headers = {'Accept': 'application/json'}
+    if api_key:
+        headers['X-Api-Key'] = api_key
+    data = None
+    if payload is not None:
+        headers['Content-Type'] = 'application/json'
+        data = json.dumps(payload).encode('utf-8')
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        raw = resp.read().decode('utf-8', errors='replace')
+        try:
+            return resp.status, json.loads(raw) if raw else {}
+        except json.JSONDecodeError:
+            return resp.status, {'raw': raw}
+
+
+def check_waha_status(settings: dict) -> dict:
+    """Check WAHA session connectivity and status."""
+    base_url = (settings.get('waha_url') or '').rstrip('/')
+    session = settings.get('waha_session') or 'default'
+    api_key = settings.get('waha_api_key') or ''
+    if not base_url:
+        return {'connected': False, 'status': 'NOT_CONFIGURED', 'message': 'WAHA URL is not configured'}
+
+    try:
+        code, body = _waha_request(
+            f'{base_url}/api/sessions/{session}',
+            method='GET',
+            api_key=api_key,
+            timeout=5,
+        )
+        status_str = body.get('status', 'UNKNOWN') if isinstance(body, dict) else 'UNKNOWN'
+        return {
+            'connected': 200 <= code < 300,
+            'status': status_str,
+            'message': f'WAHA session "{session}" status: {status_str}',
+        }
+    except urllib.error.HTTPError as e:
+        return {'connected': False, 'status': f'HTTP_{e.code}', 'message': f'WAHA returned HTTP {e.code}'}
+    except Exception as e:
+        return {'connected': False, 'status': 'OFFLINE', 'message': f'Cannot reach WAHA at {base_url}: {e}'}
+
+
+def send_whatsapp_text(settings: dict, phone: str, text: str) -> tuple[bool, str]:
+    """Send a single WhatsApp text message via WAHA synchronously."""
+    base_url = (settings.get('waha_url') or '').rstrip('/')
+    session = settings.get('waha_session') or 'default'
+    api_key = settings.get('waha_api_key') or ''
+    chat_id = format_chat_id(phone)
+
+    if not base_url:
+        return False, 'WAHA URL is not configured'
+    if not chat_id:
+        return False, 'Invalid or empty recipient phone number'
+
+    payload = {
+        'session': session,
+        'chatId': chat_id,
+        'text': text,
+    }
+    try:
+        code, _ = _waha_request(
+            f'{base_url}/api/sendText',
+            method='POST',
+            api_key=api_key,
+            payload=payload,
+            timeout=5,
+        )
+        if 200 <= code < 300:
+            logger.info('WAHA message sent to %s', chat_id)
+            return True, 'Message sent'
+        return False, f'WAHA returned HTTP {code}'
+    except urllib.error.HTTPError as e:
+        err_body = e.read().decode('utf-8', errors='replace')[:200]
+        logger.warning('WAHA HTTP error %s sending to %s: %s', e.code, chat_id, err_body)
+        return False, f'WAHA HTTP {e.code}: {err_body}'
+    except Exception as e:
+        logger.warning('WAHA delivery failed for %s: %s', chat_id, e)
+        return False, str(e)
+
+
+def dispatch_whatsapp_messages(settings: dict, recipients_with_messages: list[tuple[str, str]]):
+    """Send one or more (phone, text) messages in a background daemon thread."""
+    if settings.get('waha_enabled') != '1':
+        return
+    valid = [(p, m) for p, m in recipients_with_messages if p and m]
+    if not valid:
+        return
+
+    snapshot = dict(settings)
+
+    def _worker():
+        for phone, text in valid:
+            send_whatsapp_text(snapshot, phone, text)
+
+    threading.Thread(target=_worker, daemon=True).start()
+
+
+# --- Trilingual Message Builders (EN / FR / AR) ---
+
+def build_task_assigned_msg(lang: str, task_id: int, protocol_name: str, node_name: str, supervisor_name: str) -> str:
+    if lang == 'fr':
+        return (
+            f"Nouvelle tâche d'assainissement #{task_id}\n"
+            f"Protocole : {protocol_name}\n"
+            f"Zone / Machine : {node_name}\n"
+            f"Assignée par : {supervisor_name}"
+        )
+    if lang == 'ar':
+        return (
+            f"مهمة تعقيم جديدة #{task_id}\n"
+            f"البروتوكول: {protocol_name}\n"
+            f"المنطقة / الآلة: {node_name}\n"
+            f"تم التعيين بواسطة: {supervisor_name}"
+        )
+    return (
+        f"New Sanitation Task #{task_id}\n"
+        f"Protocol: {protocol_name}\n"
+        f"Area / Machine: {node_name}\n"
+        f"Assigned by: {supervisor_name}"
+    )
+
+
+def build_task_submitted_msg(lang: str, task_id: int, protocol_name: str, node_name: str, worker_name: str) -> str:
+    if lang == 'fr':
+        return (
+            f"Tâche #{task_id} en attente de validation\n"
+            f"Protocole : {protocol_name}\n"
+            f"Zone / Machine : {node_name}\n"
+            f"Agent : {worker_name}"
+        )
+    if lang == 'ar':
+        return (
+            f"المهمة #{task_id} بانتظار التحقق والاعتماد\n"
+            f"البروتوكول: {protocol_name}\n"
+            f"المنطقة / الآلة: {node_name}\n"
+            f"العامل: {worker_name}"
+        )
+    return (
+        f"Task #{task_id} Ready for Validation\n"
+        f"Protocol: {protocol_name}\n"
+        f"Area / Machine: {node_name}\n"
+        f"Worker: {worker_name}"
+    )
+
+
+def build_task_validated_msg(lang: str, task_id: int, protocol_name: str, node_name: str, approved: bool, reason: str = '') -> str:
+    if approved:
+        if lang == 'fr':
+            return f"Tâche #{task_id} approuvée\nProtocole : {protocol_name}\nZone / Machine : {node_name}"
+        if lang == 'ar':
+            return f"تم اعتماد المهمة #{task_id}\nالبروتوكول: {protocol_name}\nالمنطقة / الآلة: {node_name}"
+        return f"Task #{task_id} Approved\nProtocol: {protocol_name}\nArea / Machine: {node_name}"
+    else:
+        if lang == 'fr':
+            return f"Tâche #{task_id} rejetée\nProtocole : {protocol_name}\nZone / Machine : {node_name}\nMotif : {reason}"
+        if lang == 'ar':
+            return f"تم رفض المهمة #{task_id}\nالبروتوكول: {protocol_name}\nالمنطقة / الآلة: {node_name}\nالسبب: {reason}"
+        return f"Task #{task_id} Rejected\nProtocol: {protocol_name}\nArea / Machine: {node_name}\nReason: {reason}"
+
+
+def build_low_stock_msg(lang: str, item_name: str, stock: float, min_stock: float, unit: str) -> str:
+    if lang == 'fr':
+        return (
+            f"Alerte stock bas : {item_name}\n"
+            f"Stock actuel : {stock} {unit} (seuil : {min_stock} {unit})"
+        )
+    if lang == 'ar':
+        return (
+            f"تنبيه نقص المخزون: {item_name}\n"
+            f"المخزون الحالي: {stock} {unit} (الحد الأدنى: {min_stock} {unit})"
+        )
+    return (
+        f"Low Stock Alert: {item_name}\n"
+        f"Current stock: {stock} {unit} (threshold: {min_stock} {unit})"
+    )

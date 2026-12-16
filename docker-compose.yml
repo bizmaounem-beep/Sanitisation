@@ -1,0 +1,30 @@
+# Local WAHA (WhatsApp HTTP API) gateway for Sanitation Operations
+#
+# Quick start:
+#   1. Run: docker compose up -d
+#   2. Open http://localhost:3000/dashboard and start the "default" session
+#   3. Scan the QR code with your factory WhatsApp account
+#   4. In Sanitation Operations -> Reports & Analytics -> WhatsApp Notifications (WAHA):
+#        - Enable WhatsApp notifications
+#        - Set URL: http://localhost:3000
+#        - Set Session: default
+#        - Set API Key (if you uncomment WAHA_API_KEY below)
+#        - Click "Check Connection" and send a test message
+
+services:
+  waha:
+    image: devlikeapro/waha:latest
+    container_name: sanitation-waha
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      - WHATSAPP_DEFAULT_ENGINE=WEBJS
+      - WAHA_DASHBOARD_ENABLED=true
+      # Optional: set a strong API key and enter the same value in the app's WAHA Settings UI
+      # - WAHA_API_KEY=change-me-to-a-random-secret
+    volumes:
+      - waha_sessions:/app/.sessions
+
+volumes:
+  waha_sessions:

@@ -814,5 +814,94 @@ class SanitationSystemTestCase(unittest.TestCase):
         resp_denied = self.client.get('/api/tasks/export', headers={'Authorization': f'Bearer {worker_token}'})
         self.assertEqual(resp_denied.status_code, 403)
 
+    def test_waha_settings_and_notifications(self):
+        """Test WAHA settings RBAC, chatId formatting, user phone, and event dispatches."""
+        from unittest.mock import patch
+        from utils.waha_service import format_chat_id
+
+        self.assertEqual(format_chat_id('+212 6 12-34-56-78'), '212612345678@c.us')
+        self.assertEqual(format_chat_id('00212612345678'), '212612345678@c.us')
+        self.assertEqual(format_chat_id('120363000@g.us'), '120363000@g.us')
+        self.assertEqual(format_chat_id(''), '')
+
+        # Login as coordinator and worker
+        admin_tok = json.loads(self.client.post('/api/auth/login', json={'username': 'Admin', 'password': 'Admin2026'}).data)['token']
+        worker_tok = json.loads(self.client.post('/api/auth/login', json={'username': 'worker1', 'password': 'password'}).data)['token']
+
+        # Worker is forbidden from WAHA settings
+        self.assertEqual(
+            self.client.get('/api/settings/waha', headers={'Authorization': f'Bearer {worker_tok}'}).status_code,
+            403
+        )
+
+        # Coordinator configures WAHA settings
+        resp = self.client.put('/api/settings/waha', headers={'Authorization': f'Bearer {admin_tok}'}, json={
+            'waha_enabled': True,
+            'waha_url': 'http://localhost:3000',
+            'waha_session': 'default',
+            'waha_api_key': 'secret-key-123',
+            'waha_notify_assigned': True,
+            'waha_notify_submitted': True,
+            'waha_notify_validated': True,
+            'waha_notify_low_stock': True,
+        })
+        self.assertEqual(resp.status_code, 200)
+        cfg = json.loads(resp.data)
+        self.assertTrue(cfg['waha_enabled'])
+        self.assertTrue(cfg['has_api_key'])
+        self.assertNotIn('waha_api_key', cfg)
+
+        # Save phone numbers on Admin (id=1), worker1 (id=3), and validator1 (id=4)
+        for uid, phone in [(1, '+212600000001'), (3, '+212600000003'), (4, '+212600000004')]:
+            r = self.client.put(f'/api/users/{uid}', headers={'Authorization': f'Bearer {admin_tok}'}, json={'phone': phone})
+            self.assertEqual(r.status_code, 200)
+
+        # Test message endpoint calls send_whatsapp_text
+        with patch('app.send_whatsapp_text', return_value=(True, 'Message sent')) as mock_send:
+            r = self.client.post('/api/settings/waha/test', headers={'Authorization': f'Bearer {admin_tok}'}, json={
+                'phone': '+212600000001',
+                'message': 'Hello WAHA'
+            })
+            self.assertEqual(r.status_code, 200)
+            mock_send.assert_called_once()
+
+        # Task assignment, submission, validation, and low-stock adjustment dispatch WAHA messages
+        with patch('app.dispatch_whatsapp_messages') as mock_dispatch:
+            # 1. Assign task -> worker1
+            r = self.client.post('/api/tasks', headers={'Authorization': f'Bearer {admin_tok}'}, json={
+                'node_id': 6, 'protocol_id': 1, 'worker_id': 3
+            })
+            self.assertEqual(r.status_code, 200)
+            self.assertEqual(mock_dispatch.call_count, 1)
+            sent_assigned = mock_dispatch.call_args[0][1]
+            self.assertEqual(sent_assigned[0][0], '+212600000003')
+
+            tasks = json.loads(self.client.get('/api/tasks', headers={'Authorization': f'Bearer {worker_tok}'}).data)
+            task_id = tasks[0]['id']
+
+            # 2. Submit task -> validator1 + supervisor/coordinator
+            self.client.post(f'/api/tasks/{task_id}/status', headers={'Authorization': f'Bearer {worker_tok}'}, json={'status': 'accepted'})
+            self.client.post(f'/api/tasks/{task_id}/status', headers={'Authorization': f'Bearer {worker_tok}'}, json={'status': 'in_progress'})
+            mock_dispatch.reset_mock()
+            r = self.client.post(f'/api/tasks/{task_id}/submit', headers={'Authorization': f'Bearer {worker_tok}'}, json={
+                'notes': 'Done',
+                'consumptions': [{'item_id': 1, 'quantity': 100.0}]  # drops stock from 120 to 20 <= min_stock 30
+            })
+            self.assertEqual(r.status_code, 200)
+            # 1 call for task submitted + 1 call for low stock alert
+            self.assertEqual(mock_dispatch.call_count, 2)
+
+            # 3. Reject task -> worker1 receives rejection reason
+            mock_dispatch.reset_mock()
+            r = self.client.post(f'/api/tasks/{task_id}/validate', headers={'Authorization': f'Bearer {admin_tok}'}, json={
+                'approved': False,
+                'rejection_reason': 'Needs second rinse'
+            })
+            self.assertEqual(r.status_code, 200)
+            self.assertEqual(mock_dispatch.call_count, 1)
+            sent_val = mock_dispatch.call_args[0][1]
+            self.assertEqual(sent_val[0][0], '+212600000003')
+            self.assertIn('Needs second rinse', sent_val[0][1])
+
 if __name__ == '__main__':
     unittest.main()
