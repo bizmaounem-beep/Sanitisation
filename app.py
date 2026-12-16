@@ -15,8 +15,19 @@ from flask_limiter.util import get_remote_address
 
 # --- Utility modules ---
 from utils.logging_config import configure_logging
-from utils.security_utils import generate_secure_token, is_session_expired, make_session
+from utils.security_utils import generate_secure_token, is_session_expired, make_session, parse_session_row
 from utils.image_utils import save_base64_image
+from utils.report_service import (
+    compute_report_metrics,
+    style_excel_table,
+    autofit_columns,
+    send_workbook,
+    HEADER_FILL,
+    HEADER_FONT,
+    NORMAL_FONT,
+    ALERT_FONT,
+    THIN_BORDER,
+)
 
 # --- Configure structured logging (must happen before Flask app init) ---
 configure_logging()
@@ -100,87 +111,37 @@ def init_db():
             db.commit()
             print("Database initialized and passwords auto-hashed.")
         else:
-            # Run automatic migration if profile_image column doesn't exist
-            cursor.execute("PRAGMA table_info(users)")
-            columns = [col[1] for col in cursor.fetchall()]
-            if 'profile_image' not in columns:
-                try:
-                    cursor.execute("ALTER TABLE users ADD COLUMN profile_image TEXT")
-                    db.commit()
-                    print("Migration: Added profile_image column to users table.")
-                except Exception as e:
-                    print(f"Migration error: {e}", file=sys.stderr)
-            if 'reset_code' not in columns:
-                try:
-                    cursor.execute("ALTER TABLE users ADD COLUMN reset_code TEXT")
-                    db.commit()
-                    print("Migration: Added reset_code column to users table.")
-                except Exception as e:
-                    print(f"Migration error: {e}", file=sys.stderr)
-            if 'reset_code_expires' not in columns:
-                try:
-                    cursor.execute("ALTER TABLE users ADD COLUMN reset_code_expires DATETIME")
-                    db.commit()
-                    print("Migration: Added reset_code_expires column to users table.")
-                except Exception as e:
-                    print(f"Migration error: {e}", file=sys.stderr)
-            if 'reset_requested' not in columns:
-                try:
-                    cursor.execute("ALTER TABLE users ADD COLUMN reset_requested INTEGER DEFAULT 0")
-                    db.commit()
-                    print("Migration: Added reset_requested column to users table.")
-                except Exception as e:
-                    print(f"Migration error: {e}", file=sys.stderr)
-            if 'failed_login_attempts' in columns and 'failed_attempts' not in columns:
-                try:
-                    # SQLite does not support RENAME COLUMN before v3.25; use ADD + UPDATE + leave old
-                    # For broad compatibility we add the new column and copy data
-                    cursor.execute("ALTER TABLE users ADD COLUMN failed_attempts INTEGER DEFAULT 0")
-                    cursor.execute("UPDATE users SET failed_attempts = failed_login_attempts")
-                    db.commit()
-                    print("Migration: Renamed failed_login_attempts -> failed_attempts (copy strategy).")
-                except Exception as e:
-                    print(f"Migration error (failed_attempts rename): {e}", file=sys.stderr)
-            elif 'failed_attempts' not in columns:
-                try:
-                    cursor.execute("ALTER TABLE users ADD COLUMN failed_attempts INTEGER DEFAULT 0")
-                    db.commit()
-                    print("Migration: Added failed_attempts column to users table.")
-                except Exception as e:
-                    print(f"Migration error: {e}", file=sys.stderr)
-            if 'locked_until' not in columns:
-                try:
-                    cursor.execute("ALTER TABLE users ADD COLUMN locked_until TEXT")
-                    db.commit()
-                    print("Migration: Added locked_until column to users table.")
-                except Exception as e:
-                    print(f"Migration error: {e}", file=sys.stderr)
-
-            # Auto-migrate tasks table to add photo_location if missing
-            cursor.execute("PRAGMA table_info(tasks)")
-            task_columns = [col[1] for col in cursor.fetchall()]
-            if 'photo_location' not in task_columns:
-                try:
-                    cursor.execute("ALTER TABLE tasks ADD COLUMN photo_location TEXT")
-                    db.commit()
-                    print("Migration: Added photo_location column to tasks table.")
-                except Exception as e:
-                    print(f"Migration error (tasks): {e}", file=sys.stderr)
-
-            # --- Trilingual protocol columns migration ---
-            cursor.execute("PRAGMA table_info(protocols)")
-            proto_columns = [col[1] for col in cursor.fetchall()]
-            for col_name, col_type in [
-                ('name_fr', 'TEXT'), ('description_fr', 'TEXT'), ('steps_fr', 'TEXT'),
-                ('name_ar', 'TEXT'), ('description_ar', 'TEXT'), ('steps_ar', 'TEXT'),
-            ]:
-                if col_name not in proto_columns:
-                    try:
-                        cursor.execute(f"ALTER TABLE protocols ADD COLUMN {col_name} {col_type}")
-                        db.commit()
-                        print(f"Migration: Added {col_name} column to protocols table.")
-                    except Exception as e:
-                        print(f"Migration error (protocols.{col_name}): {e}", file=sys.stderr)
+            # Declarative idempotent schema migrations
+            migrations = {
+                'users': [
+                    ('profile_image', 'TEXT'),
+                    ('reset_code', 'TEXT'),
+                    ('reset_code_expires', 'DATETIME'),
+                    ('reset_requested', 'INTEGER DEFAULT 0'),
+                    ('failed_attempts', 'INTEGER DEFAULT 0'),
+                    ('locked_until', 'TEXT'),
+                ],
+                'tasks': [
+                    ('photo_location', 'TEXT'),
+                ],
+                'protocols': [
+                    ('name_fr', 'TEXT'), ('description_fr', 'TEXT'), ('steps_fr', 'TEXT'),
+                    ('name_ar', 'TEXT'), ('description_ar', 'TEXT'), ('steps_ar', 'TEXT'),
+                ],
+            }
+            for table, cols in migrations.items():
+                cursor.execute(f"PRAGMA table_info({table})")
+                existing = {col[1] for col in cursor.fetchall()}
+                for col_name, col_def in cols:
+                    if col_name not in existing:
+                        try:
+                            cursor.execute(f"ALTER TABLE {table} ADD COLUMN {col_name} {col_def}")
+                            if table == 'users' and col_name == 'failed_attempts' and 'failed_login_attempts' in existing:
+                                cursor.execute("UPDATE users SET failed_attempts = failed_login_attempts")
+                            db.commit()
+                            logger.info('Migration: Added %s.%s', table, col_name)
+                        except Exception as e:
+                            logger.error('Migration error (%s.%s): %s', table, col_name, e)
 
         # --- Persist-sessions migration: create sessions table if missing ---
         with app.app_context():
@@ -194,32 +155,23 @@ def init_db():
                 )
             """)
             db.commit()
-            # Load existing valid sessions into in-memory cache
-            now = datetime.datetime.now()
             rows = db.execute("SELECT * FROM sessions").fetchall()
             for row in rows:
                 try:
-                    last_act = datetime.datetime.strptime(row['last_activity'], '%Y-%m-%d %H:%M:%S')
-                    created = datetime.datetime.strptime(row['created_at'], '%Y-%m-%d %H:%M:%S')
-                    sess = {
-                        'user': json.loads(row['user_json']),
-                        'last_activity': last_act,
-                        'created_at': created
-                    }
+                    sess = parse_session_row(row)
                     if not is_session_expired(sess):
                         ACTIVE_SESSIONS[row['token']] = sess
                 except Exception:
                     pass
-            # Purge expired sessions from DB using timezone-independent comparison
             now = datetime.datetime.now()
             inactivity_cutoff = (now - datetime.timedelta(minutes=15)).strftime('%Y-%m-%d %H:%M:%S')
             created_cutoff = (now - datetime.timedelta(hours=8)).strftime('%Y-%m-%d %H:%M:%S')
-            db.execute("""
-                DELETE FROM sessions WHERE
-                    last_activity < ? OR created_at < ?
-            """, (inactivity_cutoff, created_cutoff))
+            db.execute(
+                "DELETE FROM sessions WHERE last_activity < ? OR created_at < ?",
+                (inactivity_cutoff, created_cutoff)
+            )
             db.commit()
-            print(f"Sessions restored: {len(ACTIVE_SESSIONS)} active session(s) loaded from DB.")
+            logger.info('Sessions restored: %d active session(s)', len(ACTIVE_SESSIONS))
 
 # --- Authentication Helpers ---
 def get_current_user():
@@ -237,13 +189,7 @@ def get_current_user():
             db = get_db()
             row = db.execute("SELECT * FROM sessions WHERE token = ?", (token,)).fetchone()
             if row:
-                last_act = datetime.datetime.strptime(row['last_activity'], '%Y-%m-%d %H:%M:%S')
-                created = datetime.datetime.strptime(row['created_at'], '%Y-%m-%d %H:%M:%S')
-                sess = {
-                    'user': json.loads(row['user_json']),
-                    'last_activity': last_act,
-                    'created_at': created
-                }
+                sess = parse_session_row(row)
                 if not is_session_expired(sess):
                     ACTIVE_SESSIONS[token] = sess
         except Exception as e:
@@ -1118,6 +1064,7 @@ def inventory_adjust_stock(item_id):
 def inventory_logs():
     db = get_db()
     item_id = request.args.get('item_id')
+    limit = min(int(request.args.get('limit', 500)), 2000)
     if item_id:
         rows = db.execute(
             "SELECT il.*, i.name as item_name, i.unit, u.name as user_name "
@@ -1125,7 +1072,7 @@ def inventory_logs():
             "JOIN inventory i ON il.item_id = i.id "
             "LEFT JOIN users u ON il.user_id = u.id "
             "WHERE il.item_id = ? "
-            "ORDER BY il.created_at DESC", (item_id,)
+            "ORDER BY il.created_at DESC LIMIT ?", (item_id, limit)
         ).fetchall()
     else:
         rows = db.execute(
@@ -1133,7 +1080,7 @@ def inventory_logs():
             "FROM inventory_logs il "
             "JOIN inventory i ON il.item_id = i.id "
             "LEFT JOIN users u ON il.user_id = u.id "
-            "ORDER BY il.created_at DESC"
+            "ORDER BY il.created_at DESC LIMIT ?", (limit,)
         ).fetchall()
     return jsonify([dict(r) for r in rows])
 
@@ -1145,48 +1092,65 @@ def tasks_list_create():
     current_user = get_current_user()
     
     if request.method == 'GET':
+        limit = min(int(request.args.get('limit', 500)), 2000)
         if current_user['role'] == 'worker':
             query = "SELECT t.*, p.name as protocol_name, p.steps as protocol_steps, p.description as protocol_description, p.estimated_duration as protocol_duration, fn.name as node_name " \
                     "FROM tasks t JOIN protocols p ON t.protocol_id = p.id JOIN facility_nodes fn ON t.node_id = fn.id " \
-                    "WHERE t.worker_id = ? ORDER BY t.id DESC"
-            rows = db.execute(query, (current_user['id'],)).fetchall()
+                    "WHERE t.worker_id = ? ORDER BY t.id DESC LIMIT ?"
+            rows = db.execute(query, (current_user['id'], limit)).fetchall()
         elif current_user['role'] == 'validator':
             query = "SELECT t.*, p.name as protocol_name, p.steps as protocol_steps, p.description as protocol_description, p.estimated_duration as protocol_duration, fn.name as node_name, w.name as worker_name, s.name as supervisor_name " \
                     "FROM tasks t JOIN protocols p ON t.protocol_id = p.id JOIN facility_nodes fn ON t.node_id = fn.id " \
                     "JOIN users w ON t.worker_id = w.id JOIN users s ON t.supervisor_id = s.id " \
-                    "WHERE t.status = 'pending_validation' ORDER BY t.id DESC"
-            rows = db.execute(query).fetchall()
+                    "WHERE t.status = 'pending_validation' ORDER BY t.id DESC LIMIT ?"
+            rows = db.execute(query, (limit,)).fetchall()
         else:
             query = "SELECT t.*, p.name as protocol_name, p.steps as protocol_steps, p.description as protocol_description, p.estimated_duration as protocol_duration, fn.name as node_name, w.name as worker_name, s.name as supervisor_name " \
                     "FROM tasks t JOIN protocols p ON t.protocol_id = p.id JOIN facility_nodes fn ON t.node_id = fn.id " \
                     "JOIN users w ON t.worker_id = w.id JOIN users s ON t.supervisor_id = s.id " \
-                    "ORDER BY t.id DESC"
-            rows = db.execute(query).fetchall()
-            
+                    "ORDER BY t.id DESC LIMIT ?"
+            rows = db.execute(query, (limit,)).fetchall()
+
+        task_ids = [r['id'] for r in rows]
+        proto_ids = list({r['protocol_id'] for r in rows})
+
+        cons_by_task = {}
+        if task_ids:
+            ph = ','.join('?' * len(task_ids))
+            for c in db.execute(
+                f"SELECT tc.task_id, tc.quantity_used, i.name as item_name, i.unit "
+                f"FROM task_consumptions tc JOIN inventory i ON tc.item_id = i.id "
+                f"WHERE tc.task_id IN ({ph})", task_ids
+            ).fetchall():
+                cons_by_task.setdefault(c['task_id'], []).append({
+                    'quantity_used': c['quantity_used'],
+                    'item_name': c['item_name'],
+                    'unit': c['unit'],
+                })
+
+        reqs_by_proto = {}
+        if proto_ids:
+            ph = ','.join('?' * len(proto_ids))
+            for req in db.execute(
+                f"SELECT pr.protocol_id, pr.quantity_required, i.name as item_name, i.unit "
+                f"FROM protocol_requirements pr JOIN inventory i ON pr.item_id = i.id "
+                f"WHERE pr.protocol_id IN ({ph})", proto_ids
+            ).fetchall():
+                reqs_by_proto.setdefault(req['protocol_id'], []).append({
+                    'quantity_required': req['quantity_required'],
+                    'item_name': req['item_name'],
+                    'unit': req['unit'],
+                })
+
         result = []
         for r in rows:
             t_dict = dict(r)
-            if 'protocol_steps' in t_dict and t_dict['protocol_steps']:
+            if t_dict.get('protocol_steps'):
                 t_dict['protocol_steps'] = json.loads(t_dict['protocol_steps'])
-            
-            # Actual consumptions
-            cons = db.execute(
-                "SELECT tc.quantity_used, i.name as item_name, i.unit "
-                "FROM task_consumptions tc JOIN inventory i ON tc.item_id = i.id "
-                "WHERE tc.task_id = ?", (t_dict['id'],)
-            ).fetchall()
-            t_dict['consumptions'] = [dict(c) for c in cons]
-            
-            # Protocol requirements
-            reqs = db.execute(
-                "SELECT pr.quantity_required, i.name as item_name, i.unit "
-                "FROM protocol_requirements pr JOIN inventory i ON pr.item_id = i.id "
-                "WHERE pr.protocol_id = ?", (t_dict['protocol_id'],)
-            ).fetchall()
-            t_dict['protocol_requirements'] = [dict(req) for req in reqs]
-            
+            t_dict['consumptions'] = cons_by_task.get(t_dict['id'], [])
+            t_dict['protocol_requirements'] = reqs_by_proto.get(t_dict['protocol_id'], [])
             result.append(t_dict)
-            
+
         return jsonify(result)
         
     # POST (Supervisor or Coordinator only)
@@ -1380,147 +1344,7 @@ def reports_data():
     db = get_db()
     start_date = request.args.get('start_date')
     end_date = request.args.get('end_date')
-    
-    query = (
-        "SELECT t.*, p.name as protocol_name, fn.name as node_name, w.name as worker_name, s.name as supervisor_name "
-        "FROM tasks t "
-        "JOIN protocols p ON t.protocol_id = p.id "
-        "JOIN facility_nodes fn ON t.node_id = fn.id "
-        "JOIN users w ON t.worker_id = w.id "
-        "JOIN users s ON t.supervisor_id = s.id "
-        "WHERE t.status = 'completed'"
-    )
-    params = []
-    if start_date:
-        query += " AND date(t.end_time) >= ?"
-        params.append(start_date)
-    if end_date:
-        query += " AND date(t.end_time) <= ?"
-        params.append(end_date)
-        
-    completed_tasks = db.execute(query, params).fetchall()
-    
-    task_durations = []
-    worker_times = {}
-    machine_times = {}
-    supervisor_counts = {}
-    
-    for t in completed_tasks:
-        supervisor_counts[t['supervisor_name']] = supervisor_counts.get(t['supervisor_name'], 0) + 1
-        
-        if t['start_time'] and t['end_time']:
-            try:
-                start = datetime.datetime.fromisoformat(t['start_time'])
-                end = datetime.datetime.fromisoformat(t['end_time'])
-                duration_min = (end - start).total_seconds() / 60.0
-                task_durations.append(duration_min)
-                
-                worker_times.setdefault(t['worker_name'], []).append(duration_min)
-                machine_times.setdefault(t['node_name'], []).append(duration_min)
-            except Exception:
-                pass
-                
-    avg_task_duration = sum(task_durations) / len(task_durations) if task_durations else 0.0
-    
-    worker_perf = []
-    for w_name, times in worker_times.items():
-        worker_perf.append({
-            'name': w_name,
-            'avg_time': round(sum(times) / len(times), 1),
-            'tasks_completed': len(times)
-        })
-        
-    machine_perf = []
-    for m_name, times in machine_times.items():
-        machine_perf.append({
-            'name': m_name,
-            'avg_time': round(sum(times) / len(times), 1),
-            'tasks_completed': len(times)
-        })
-        
-    supervisor_perf = []
-    for s_name, count in supervisor_counts.items():
-        supervisor_perf.append({
-            'name': s_name,
-            'tasks_assigned': count
-        })
-        
-    inv_rows = db.execute("SELECT * FROM inventory WHERE is_active = 1").fetchall()
-    inventory_data = []
-    low_stock_alerts = 0
-    for i in inv_rows:
-        is_low = i['stock'] < i['min_stock']
-        if is_low:
-             low_stock_alerts += 1
-        inventory_data.append({
-             'id': i['id'],
-             'name': i['name'],
-             'category': i['category'],
-             'stock': i['stock'],
-             'min_stock': i['min_stock'],
-             'unit': i['unit'],
-             'is_low': is_low
-        })
-        
-    counts_query = "SELECT status, COUNT(*) as count FROM tasks WHERE 1=1"
-    counts_params = []
-    if start_date:
-        counts_query += " AND date(created_at) >= ?"
-        counts_params.append(start_date)
-    if end_date:
-        counts_query += " AND date(created_at) <= ?"
-        counts_params.append(end_date)
-    counts_query += " GROUP BY status"
-    counts = db.execute(counts_query, counts_params).fetchall()
-    
-    status_counts = {c['status']: c['count'] for c in counts}
-    for s in ['assigned', 'accepted', 'in_progress', 'pending_validation', 'completed', 'rejected']:
-         status_counts.setdefault(s, 0)
-         
-    app_query = "SELECT COUNT(*) as count FROM audit_logs WHERE action = 'VALIDATE_TASK_APPROVE'"
-    rej_query = "SELECT COUNT(*) as count FROM audit_logs WHERE action = 'VALIDATE_TASK_REJECT'"
-    val_params = []
-    if start_date:
-        app_query += " AND date(created_at) >= ?"
-        rej_query += " AND date(created_at) >= ?"
-        val_params.append(start_date)
-    if end_date:
-        app_query += " AND date(created_at) <= ?"
-        rej_query += " AND date(created_at) <= ?"
-        val_params.append(end_date)
-        
-    approvals = db.execute(app_query, val_params).fetchone()['count']
-    rejections = db.execute(rej_query, val_params).fetchone()['count']
-    total_validations = approvals + rejections
-    validation_rate = (approvals / total_validations * 100) if total_validations > 0 else 100.0
-    
-    recent_query = (
-         "SELECT il.*, i.name as item_name, i.unit "
-         "FROM inventory_logs il JOIN inventory i ON il.item_id = i.id "
-         "WHERE il.quantity < 0"
-    )
-    recent_params = []
-    if start_date:
-        recent_query += " AND date(il.created_at) >= ?"
-        recent_params.append(start_date)
-    if end_date:
-        recent_query += " AND date(il.created_at) <= ?"
-        recent_params.append(end_date)
-    recent_query += " ORDER BY il.created_at DESC LIMIT 10"
-    
-    recent_consumptions = db.execute(recent_query, recent_params).fetchall()
-    
-    return jsonify({
-        'avg_task_duration': round(avg_task_duration, 1),
-        'worker_performance': worker_perf,
-        'machine_performance': machine_perf,
-        'supervisor_performance': supervisor_perf,
-        'inventory': inventory_data,
-        'low_stock_alerts': low_stock_alerts,
-        'status_counts': status_counts,
-        'validation_rate': round(validation_rate, 1),
-        'recent_consumptions': [dict(rc) for rc in recent_consumptions]
-    })
+    return jsonify(compute_report_metrics(db, start_date, end_date))
 
 # --- Audit API ---
 @app.route('/api/audit', methods=['GET'])
@@ -1552,19 +1376,14 @@ def audit_logs():
 @app.route('/api/audit/export', methods=['GET'])
 @login_required(['coordinator'])
 def export_audit_logs():
-    import io
     import openpyxl
-    from openpyxl.styles import Font, PatternFill, Border, Side
-    from flask import send_file
-    
     db = get_db()
     start_date = request.args.get('start_date')
     end_date = request.args.get('end_date')
     username = request.args.get('username')
-    
+
     query = "SELECT * FROM audit_logs WHERE 1=1"
     params = []
-    
     if start_date:
         query += " AND date(created_at) >= ?"
         params.append(start_date)
@@ -1574,417 +1393,134 @@ def export_audit_logs():
     if username:
         query += " AND username = ?"
         params.append(username)
-        
     query += " ORDER BY created_at DESC"
-    
+
     rows = db.execute(query, params).fetchall()
-    
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.title = "Audit Trail"
-    ws.views.sheetView[0].showGridLines = True
-    
-    header_fill = PatternFill(start_color="1F2937", end_color="1F2937", fill_type="solid")
-    header_font = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
-    normal_font = Font(name="Calibri", size=11)
-    
-    thin_border = Border(
-        left=Side(style='thin', color='E5E7EB'),
-        right=Side(style='thin', color='E5E7EB'),
-        top=Side(style='thin', color='E5E7EB'),
-        bottom=Side(style='thin', color='E5E7EB')
-    )
-    
     headers = ["Timestamp", "Actor", "Role", "Action Code", "Details"]
     ws.append(headers)
-    
-    for col_idx in range(1, len(headers) + 1):
-        cell = ws.cell(row=1, column=col_idx)
-        cell.font = header_font
-        cell.fill = header_fill
-        cell.border = thin_border
-        
     for r in rows:
         ws.append([r['created_at'], r['username'], r['role'].capitalize(), r['action'], r['details']])
-        curr_row = ws.max_row
-        for col_idx in range(1, len(headers) + 1):
-            c_cell = ws.cell(row=curr_row, column=col_idx)
-            c_cell.font = normal_font
-            c_cell.border = thin_border
-            
-    # Auto-adjust column width
-    for col in ws.columns:
-        max_len = max(len(str(cell.value or '')) for cell in col)
-        col_letter = openpyxl.utils.get_column_letter(col[0].column)
-        ws.column_dimensions[col_letter].width = max(max_len + 4, 12)
-        
-    file_stream = io.BytesIO()
-    wb.save(file_stream)
-    file_stream.seek(0)
-    
+    style_excel_table(ws, len(headers))
+
     timestamp = datetime.datetime.now().strftime('%Y%m%d')
-    filename = f"Audit_Trail_{timestamp}.xlsx"
-    
-    return send_file(
-        file_stream,
-        mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-        as_attachment=True,
-        download_name=filename
-    )
+    return send_workbook(wb, f"Audit_Trail_{timestamp}.xlsx")
 
 @app.route('/api/reports/export', methods=['GET'])
 @login_required(['coordinator', 'supervisor'])
 def export_reports_excel():
-    import io
     import openpyxl
-    from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
-    from flask import send_file
-    
+    from openpyxl.styles import Font, Alignment
+
     db = get_db()
-    start_date = request.args.get('start_date')
-    end_date = request.args.get('end_date')
-    
-    # 1. Gather all metrics (same logic as /api/reports endpoint)
-    query = (
-        "SELECT t.*, p.name as protocol_name, fn.name as node_name, w.name as worker_name, s.name as supervisor_name "
-        "FROM tasks t "
-        "JOIN protocols p ON t.protocol_id = p.id "
-        "JOIN facility_nodes fn ON t.node_id = fn.id "
-        "JOIN users w ON t.worker_id = w.id "
-        "JOIN users s ON t.supervisor_id = s.id "
-        "WHERE t.status = 'completed'"
-    )
-    params = []
-    if start_date:
-        query += " AND date(t.end_time) >= ?"
-        params.append(start_date)
-    if end_date:
-        query += " AND date(t.end_time) <= ?"
-        params.append(end_date)
-        
-    completed_tasks = db.execute(query, params).fetchall()
-    
-    task_durations = []
-    worker_times = {}
-    machine_times = {}
-    supervisor_counts = {}
-    
-    for t in completed_tasks:
-        supervisor_counts[t['supervisor_name']] = supervisor_counts.get(t['supervisor_name'], 0) + 1
-        
-        if t['start_time'] and t['end_time']:
-            try:
-                start = datetime.datetime.fromisoformat(t['start_time'])
-                end = datetime.datetime.fromisoformat(t['end_time'])
-                duration_min = (end - start).total_seconds() / 60.0
-                task_durations.append(duration_min)
-                worker_times.setdefault(t['worker_name'], []).append(duration_min)
-                machine_times.setdefault(t['node_name'], []).append(duration_min)
-            except Exception:
-                pass
-                
-    avg_task_duration = sum(task_durations) / len(task_durations) if task_durations else 0.0
-    
-    # Worker performance
-    worker_perf = []
-    for w_name, times in worker_times.items():
-        worker_perf.append({
-            'name': w_name,
-            'avg_time': round(sum(times) / len(times), 1),
-            'tasks_completed': len(times)
-        })
-        
-    # Machine performance
-    machine_perf = []
-    for m_name, times in machine_times.items():
-        machine_perf.append({
-            'name': m_name,
-            'avg_time': round(sum(times) / len(times), 1),
-            'tasks_completed': len(times)
-        })
-        
-    # Supervisor performance
-    supervisor_perf = []
-    for s_name, count in supervisor_counts.items():
-        supervisor_perf.append({
-            'name': s_name,
-            'tasks_assigned': count
-        })
-        
-    # Inventory Stock Counts (needed for Low Stock Alerts metric in Overview)
-    inv_rows = db.execute("SELECT * FROM inventory WHERE is_active = 1").fetchall()
-    low_stock_alerts = 0
-    for i in inv_rows:
-        is_low = i['stock'] < i['min_stock']
-        if is_low:
-             low_stock_alerts += 1
-        
-    # Tasks status count
-    counts_query = "SELECT status, COUNT(*) as count FROM tasks WHERE 1=1"
-    counts_params = []
-    if start_date:
-        counts_query += " AND date(created_at) >= ?"
-        counts_params.append(start_date)
-    if end_date:
-        counts_query += " AND date(created_at) <= ?"
-        counts_params.append(end_date)
-    counts_query += " GROUP BY status"
-    counts = db.execute(counts_query, counts_params).fetchall()
-    
-    status_counts = {c['status']: c['count'] for c in counts}
-    for s in ['assigned', 'accepted', 'in_progress', 'pending_validation', 'completed', 'rejected']:
-          status_counts.setdefault(s, 0)
-          
-    # Validation rates
-    app_query = "SELECT COUNT(*) as count FROM audit_logs WHERE action = 'VALIDATE_TASK_APPROVE'"
-    rej_query = "SELECT COUNT(*) as count FROM audit_logs WHERE action = 'VALIDATE_TASK_REJECT'"
-    val_params = []
-    if start_date:
-        app_query += " AND date(created_at) >= ?"
-        rej_query += " AND date(created_at) >= ?"
-        val_params.append(start_date)
-    if end_date:
-        app_query += " AND date(created_at) <= ?"
-        rej_query += " AND date(created_at) <= ?"
-        val_params.append(end_date)
-        
-    approvals = db.execute(app_query, val_params).fetchone()['count']
-    rejections = db.execute(rej_query, val_params).fetchone()['count']
-    total_validations = approvals + rejections
-    validation_rate = (approvals / total_validations * 100) if total_validations > 0 else 100.0
-    
-    # 2. Build the openpyxl workbook
+    metrics_data = compute_report_metrics(db, request.args.get('start_date'), request.args.get('end_date'))
+
     wb = openpyxl.Workbook()
-    
-    # Define styles
-    header_fill = PatternFill(start_color="1F2937", end_color="1F2937", fill_type="solid")
-    header_font = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
     title_font = Font(name="Calibri", size=16, bold=True, color="1F2937")
     section_font = Font(name="Calibri", size=13, bold=True, color="1F2937")
     bold_font = Font(name="Calibri", size=11, bold=True)
-    normal_font = Font(name="Calibri", size=11)
-    
-    thin_border = Border(
-        left=Side(style='thin', color='E5E7EB'),
-        right=Side(style='thin', color='E5E7EB'),
-        top=Side(style='thin', color='E5E7EB'),
-        bottom=Side(style='thin', color='E5E7EB')
-    )
-    
-    # Sheet 1: Overview
+
     ws_ov = wb.active
     ws_ov.title = "Overview"
     ws_ov.views.sheetView[0].showGridLines = True
-    
     ws_ov.append([])
     ws_ov.append(["Sanitation System Analytics Report"])
     ws_ov.cell(row=2, column=1).font = title_font
     ws_ov.append([f"Generated at: {datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}"])
     ws_ov.cell(row=3, column=1).font = Font(italic=True, size=10)
     ws_ov.append([])
-    
     ws_ov.append(["Key Metrics"])
     ws_ov.cell(row=5, column=1).font = section_font
-    
-    metrics = [
-        ("Average Task Completion Time", f"{round(avg_task_duration, 1)} mins"),
-        ("Validation Quality Approval Rate", f"{round(validation_rate, 1)}%"),
-        ("Active Low Stock Alerts Count", f"{low_stock_alerts} products"),
-    ]
-    for m_label, m_val in metrics:
+
+    for m_label, m_val in [
+        ("Average Task Completion Time", f"{metrics_data['avg_task_duration']} mins"),
+        ("Validation Quality Approval Rate", f"{metrics_data['validation_rate']}%"),
+        ("Active Low Stock Alerts Count", f"{metrics_data['low_stock_alerts']} products"),
+    ]:
         ws_ov.append([m_label, m_val])
         curr_row = ws_ov.max_row
-        ws_ov.cell(row=curr_row, column=1).font = normal_font
+        ws_ov.cell(row=curr_row, column=1).font = NORMAL_FONT
         ws_ov.cell(row=curr_row, column=2).font = bold_font
-        ws_ov.cell(row=curr_row, column=1).border = thin_border
-        ws_ov.cell(row=curr_row, column=2).border = thin_border
-        
+        ws_ov.cell(row=curr_row, column=1).border = THIN_BORDER
+        ws_ov.cell(row=curr_row, column=2).border = THIN_BORDER
+
     ws_ov.append([])
     ws_ov.append(["Tasks Breakdown by Status"])
     ws_ov.cell(row=10, column=1).font = section_font
-    
     ws_ov.append(["Status", "Count"])
     for col_idx in (1, 2):
         cell = ws_ov.cell(row=11, column=col_idx)
-        cell.font = header_font
-        cell.fill = header_fill
+        cell.font = HEADER_FONT
+        cell.fill = HEADER_FILL
         cell.alignment = Alignment(horizontal="left")
-        
-    for status_name, count_val in status_counts.items():
+
+    for status_name, count_val in metrics_data['status_counts'].items():
         ws_ov.append([status_name.replace('_', ' ').capitalize(), count_val])
         curr_row = ws_ov.max_row
-        ws_ov.cell(row=curr_row, column=1).font = normal_font
-        ws_ov.cell(row=curr_row, column=2).font = normal_font
-        ws_ov.cell(row=curr_row, column=1).border = thin_border
-        ws_ov.cell(row=curr_row, column=2).border = thin_border
-        
-    # Helper function to auto-adjust column width and style tables
-    def format_sheet_table(ws, headers):
-        ws.views.sheetView[0].showGridLines = True
-        # Style headers
-        for col_idx in range(1, len(headers) + 1):
-            cell = ws.cell(row=1, column=col_idx)
-            cell.font = header_font
-            cell.fill = header_fill
-            cell.border = thin_border
-        # Borders for data
-        for row in range(2, ws.max_row + 1):
-            for col in range(1, len(headers) + 1):
-                cell = ws.cell(row=row, column=col)
-                cell.font = normal_font
-                cell.border = thin_border
-        # Auto width
-        for col in ws.columns:
-            max_len = 0
-            for cell in col:
-                val_str = str(cell.value or '')
-                if len(val_str) > max_len:
-                    max_len = len(val_str)
-            col_letter = openpyxl.utils.get_column_letter(col[0].column)
-            ws.column_dimensions[col_letter].width = max(max_len + 4, 12)
+        for col_idx in (1, 2):
+            ws_ov.cell(row=curr_row, column=col_idx).font = NORMAL_FONT
+            ws_ov.cell(row=curr_row, column=col_idx).border = THIN_BORDER
+    autofit_columns(ws_ov, min_width=15)
 
-    # Sheet 2: Worker Performance
-    ws_wp = wb.create_sheet(title="Worker Performance")
-    ws_wp.append(["Worker Name", "Average Time (mins)", "Tasks Completed"])
-    for wp in worker_perf:
-        ws_wp.append([wp['name'], wp['avg_time'], wp['tasks_completed']])
-    format_sheet_table(ws_wp, ["Worker Name", "Average Time (mins)", "Tasks Completed"])
-    
-    # Sheet 3: Machine Performance
-    ws_mp = wb.create_sheet(title="Machine Performance")
-    ws_mp.append(["Machine/Area", "Average Time (mins)", "Tasks Completed"])
-    for mp in machine_perf:
-        ws_mp.append([mp['name'], mp['avg_time'], mp['tasks_completed']])
-    format_sheet_table(ws_mp, ["Machine/Area", "Average Time (mins)", "Tasks Completed"])
-    
-    # Sheet 4: Supervisor Performance
-    ws_sp = wb.create_sheet(title="Supervisor Activity")
-    ws_sp.append(["Supervisor Name", "Tasks Created/Assigned"])
-    for sp in supervisor_perf:
-        ws_sp.append([sp['name'], sp['tasks_assigned']])
-    format_sheet_table(ws_sp, ["Supervisor Name", "Tasks Created/Assigned"])
-    
-    # Adjust Overview sheet width
-    for col in ws_ov.columns:
-        max_len = 0
-        for cell in col:
-            val_str = str(cell.value or '')
-            if len(val_str) > max_len:
-                max_len = len(val_str)
-        col_letter = openpyxl.utils.get_column_letter(col[0].column)
-        ws_ov.column_dimensions[col_letter].width = max(max_len + 4, 15)
-        
-    # Save workbook to memory
-    file_stream = io.BytesIO()
-    wb.save(file_stream)
-    file_stream.seek(0)
-    
+    for title, headers, rows_iter in [
+        ("Worker Performance", ["Worker Name", "Average Time (mins)", "Tasks Completed"],
+         ([wp['name'], wp['avg_time'], wp['tasks_completed']] for wp in metrics_data['worker_performance'])),
+        ("Machine Performance", ["Machine/Area", "Average Time (mins)", "Tasks Completed"],
+         ([mp['name'], mp['avg_time'], mp['tasks_completed']] for mp in metrics_data['machine_performance'])),
+        ("Supervisor Activity", ["Supervisor Name", "Tasks Created/Assigned"],
+         ([sp['name'], sp['tasks_assigned']] for sp in metrics_data['supervisor_performance'])),
+    ]:
+        ws = wb.create_sheet(title=title)
+        ws.append(headers)
+        for row_vals in rows_iter:
+            ws.append(row_vals)
+        style_excel_table(ws, len(headers))
+
     timestamp = datetime.datetime.now().strftime('%Y%m%d')
-    filename = f"Sanitation_Report_{timestamp}.xlsx"
-    
-    return send_file(
-        file_stream,
-        mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-        as_attachment=True,
-        download_name=filename
-    )
+    return send_workbook(wb, f"Sanitation_Report_{timestamp}.xlsx")
 
 @app.route('/api/inventory/export', methods=['GET'])
 @login_required(['coordinator', 'supervisor'])
 def export_inventory_catalog():
-    import io
     import openpyxl
-    from openpyxl.styles import Font, PatternFill, Border, Side
-    from flask import send_file
-    
     db = get_db()
     inv_rows = db.execute("SELECT * FROM inventory WHERE is_active = 1").fetchall()
-    
+
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.title = "Inventory Catalog"
-    ws.views.sheetView[0].showGridLines = True
-    
-    header_fill = PatternFill(start_color="1F2937", end_color="1F2937", fill_type="solid")
-    header_font = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
-    normal_font = Font(name="Calibri", size=11)
-    
-    thin_border = Border(
-        left=Side(style='thin', color='E5E7EB'),
-        right=Side(style='thin', color='E5E7EB'),
-        top=Side(style='thin', color='E5E7EB'),
-        bottom=Side(style='thin', color='E5E7EB')
-    )
-    
     headers = ["Product Name", "Category", "Current Stock", "Alert Threshold", "Unit", "Status"]
     ws.append(headers)
-    
-    for col_idx in range(1, len(headers) + 1):
-        cell = ws.cell(row=1, column=col_idx)
-        cell.font = header_font
-        cell.fill = header_fill
-        cell.border = thin_border
-        
     for i in inv_rows:
         is_low = i['stock'] < i['min_stock']
-        status_label = "LOW STOCK ALERT" if is_low else "Optimal"
-        ws.append([i['name'], i['category'].capitalize(), i['stock'], i['min_stock'], i['unit'], status_label])
-        curr_row = ws.max_row
-        
-        # Apply red color for LOW STOCK status
-        status_cell = ws.cell(row=curr_row, column=6)
+        ws.append([i['name'], i['category'].capitalize(), i['stock'], i['min_stock'], i['unit'],
+                   "LOW STOCK ALERT" if is_low else "Optimal"])
         if is_low:
-            status_cell.font = Font(name="Calibri", size=11, bold=True, color="FF0000")
-        else:
-            status_cell.font = normal_font
-            
-        for col_idx in range(1, len(headers) + 1):
-            c_cell = ws.cell(row=curr_row, column=col_idx)
-            c_cell.border = thin_border
-            if col_idx != 6 or not is_low:
-                c_cell.font = normal_font
-                
-    # Auto-adjust column width
-    for col in ws.columns:
-        max_len = max(len(str(cell.value or '')) for cell in col)
-        col_letter = openpyxl.utils.get_column_letter(col[0].column)
-        ws.column_dimensions[col_letter].width = max(max_len + 4, 12)
-        
-    file_stream = io.BytesIO()
-    wb.save(file_stream)
-    file_stream.seek(0)
-    
+            ws.cell(row=ws.max_row, column=6).font = ALERT_FONT
+    style_excel_table(ws, len(headers))
+
     timestamp = datetime.datetime.now().strftime('%Y%m%d')
-    filename = f"Inventory_Catalog_{timestamp}.xlsx"
-    
-    return send_file(
-        file_stream,
-        mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-        as_attachment=True,
-        download_name=filename
-    )
+    return send_workbook(wb, f"Inventory_Catalog_{timestamp}.xlsx")
 
 @app.route('/api/inventory/logs/export', methods=['GET'])
 @login_required(['coordinator', 'supervisor'])
 def export_consumption_logs():
-    import io
     import openpyxl
-    from openpyxl.styles import Font, PatternFill, Border, Side
-    from flask import send_file
-    
     db = get_db()
-    
     start_date = request.args.get('start_date')
     end_date = request.args.get('end_date')
     username = request.args.get('username')
-    
-    query = "SELECT il.*, i.name as item_name, i.unit, u.username as user_name " \
-            "FROM inventory_logs il " \
-            "JOIN inventory i ON il.item_id = i.id " \
-            "LEFT JOIN users u ON il.user_id = u.id " \
-            "WHERE il.quantity < 0"
+
+    query = (
+        "SELECT il.*, i.name as item_name, i.unit, u.username as user_name "
+        "FROM inventory_logs il "
+        "JOIN inventory i ON il.item_id = i.id "
+        "LEFT JOIN users u ON il.user_id = u.id "
+        "WHERE il.quantity < 0"
+    )
     params = []
-    
     if start_date:
         query += " AND date(il.created_at) >= ?"
         params.append(start_date)
@@ -1994,77 +1530,28 @@ def export_consumption_logs():
     if username:
         query += " AND u.username = ?"
         params.append(username)
-        
     query += " ORDER BY il.created_at DESC"
-    
+
     rows = db.execute(query, params).fetchall()
-    
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.title = "Consumption Logs"
-    ws.views.sheetView[0].showGridLines = True
-    
-    header_fill = PatternFill(start_color="1F2937", end_color="1F2937", fill_type="solid")
-    header_font = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
-    normal_font = Font(name="Calibri", size=11)
-    
-    thin_border = Border(
-        left=Side(style='thin', color='E5E7EB'),
-        right=Side(style='thin', color='E5E7EB'),
-        top=Side(style='thin', color='E5E7EB'),
-        bottom=Side(style='thin', color='E5E7EB')
-    )
-    
     headers = ["Timestamp", "Product Name", "Quantity Consumed", "Unit", "Task ID", "Logged By", "Notes"]
     ws.append(headers)
-    
-    for col_idx in range(1, len(headers) + 1):
-        cell = ws.cell(row=1, column=col_idx)
-        cell.font = header_font
-        cell.fill = header_fill
-        cell.border = thin_border
-        
     for r in rows:
         ws.append([r['created_at'], r['item_name'], abs(r['quantity']), r['unit'], r['task_id'], r['user_name'] or 'System', r['notes']])
-        curr_row = ws.max_row
-        for col_idx in range(1, len(headers) + 1):
-            c_cell = ws.cell(row=curr_row, column=col_idx)
-            c_cell.font = normal_font
-            c_cell.border = thin_border
-            
-    # Auto-adjust column width
-    for col in ws.columns:
-        max_len = max(len(str(cell.value or '')) for cell in col)
-        col_letter = openpyxl.utils.get_column_letter(col[0].column)
-        ws.column_dimensions[col_letter].width = max(max_len + 4, 12)
-        
-    file_stream = io.BytesIO()
-    wb.save(file_stream)
-    file_stream.seek(0)
-    
+    style_excel_table(ws, len(headers))
+
     timestamp = datetime.datetime.now().strftime('%Y%m%d')
-    filename = f"Consumption_Logs_{timestamp}.xlsx"
-    
-    return send_file(
-        file_stream,
-        mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-        as_attachment=True,
-        download_name=filename
-    )
+    return send_workbook(wb, f"Consumption_Logs_{timestamp}.xlsx")
 
 @app.route('/api/tasks/export', methods=['GET'])
 @login_required(['coordinator', 'supervisor', 'validator'])
 def export_tasks_excel():
-    import io
     import openpyxl
-    from openpyxl.styles import Font, PatternFill, Border, Side
-    from flask import send_file
-    
     db = get_db()
     current_user = get_current_user()
-    
-    # Query all tasks with detailed joins
-    query = """
+    rows = db.execute("""
         SELECT t.*, p.name as protocol_name, w.name as worker_name, s.name as supervisor_name, fn.name as node_name
         FROM tasks t
         JOIN protocols p ON t.protocol_id = p.id
@@ -2072,75 +1559,25 @@ def export_tasks_excel():
         JOIN users s ON t.supervisor_id = s.id
         JOIN facility_nodes fn ON t.node_id = fn.id
         ORDER BY t.id DESC
-    """
-    rows = db.execute(query).fetchall()
-    
+    """).fetchall()
+
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.title = "Sanitation Tasks"
-    ws.views.sheetView[0].showGridLines = True
-    
-    header_fill = PatternFill(start_color="1F2937", end_color="1F2937", fill_type="solid")
-    header_font = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
-    normal_font = Font(name="Calibri", size=11)
-    
-    thin_border = Border(
-        left=Side(style='thin', color='E5E7EB'),
-        right=Side(style='thin', color='E5E7EB'),
-        top=Side(style='thin', color='E5E7EB'),
-        bottom=Side(style='thin', color='E5E7EB')
-    )
-    
     headers = ["Task ID", "Protocol", "Area/Machine", "Worker", "Supervisor", "Status", "Start Time", "End Time", "Notes", "Rejection Reason"]
     ws.append(headers)
-    
-    for col_idx in range(1, len(headers) + 1):
-        cell = ws.cell(row=1, column=col_idx)
-        cell.font = header_font
-        cell.fill = header_fill
-        cell.border = thin_border
-        
     for r in rows:
         ws.append([
-            r['id'],
-            r['protocol_name'],
-            r['node_name'],
-            r['worker_name'],
-            r['supervisor_name'],
-            r['status'],
-            r['start_time'] or '',
-            r['end_time'] or '',
-            r['notes'] or '',
-            r['rejection_reason'] or ''
+            r['id'], r['protocol_name'], r['node_name'], r['worker_name'],
+            r['supervisor_name'], r['status'], r['start_time'] or '',
+            r['end_time'] or '', r['notes'] or '', r['rejection_reason'] or ''
         ])
-        curr_row = ws.max_row
-        for col_idx in range(1, len(headers) + 1):
-            c_cell = ws.cell(row=curr_row, column=col_idx)
-            c_cell.font = normal_font
-            c_cell.border = thin_border
-            
-    # Auto-adjust column width
-    for col in ws.columns:
-        max_len = max(len(str(cell.value or '')) for cell in col)
-        col_letter = openpyxl.utils.get_column_letter(col[0].column)
-        ws.column_dimensions[col_letter].width = max(max_len + 4, 12)
-        
-    file_stream = io.BytesIO()
-    wb.save(file_stream)
-    file_stream.seek(0)
-    
+    style_excel_table(ws, len(headers))
+
     timestamp = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
-    filename = f"Sanitation_Tasks_{timestamp}.xlsx"
-    
     log_audit(current_user['id'], current_user['username'], current_user['role'], 'EXPORT_TASKS', 'Exported sanitation tasks to Excel')
     db.commit()
-    
-    return send_file(
-        file_stream,
-        mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-        as_attachment=True,
-        download_name=filename
-    )
+    return send_workbook(wb, f"Sanitation_Tasks_{timestamp}.xlsx")
 
 
 @app.route('/api/backup', methods=['POST'])

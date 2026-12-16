@@ -3,6 +3,7 @@ security_utils.py
 -----------------
 Cryptographically secure token generation and session age validation.
 """
+import json
 import secrets
 import datetime
 
@@ -60,4 +61,13 @@ def make_session(user_data: dict) -> dict:
         'user': user_data,
         'last_activity': now,
         'created_at': now,
+    }
+
+
+def parse_session_row(row) -> dict:
+    """Deserialize a SQLite sessions row into an in-memory session dict."""
+    return {
+        'user': json.loads(row['user_json']),
+        'last_activity': datetime.datetime.strptime(row['last_activity'], '%Y-%m-%d %H:%M:%S'),
+        'created_at': datetime.datetime.strptime(row['created_at'], '%Y-%m-%d %H:%M:%S'),
     }
