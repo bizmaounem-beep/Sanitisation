@@ -10,7 +10,7 @@ const App = {
         tasks: [],
         activeTimerInterval: null,
         activeTimerTaskId: null,
-        currentPIN: '',
+        clockInterval: null,
         globalListenersSetup: false
     },
 
@@ -752,18 +752,21 @@ const App = {
     },
 
     startLiveClock() {
+        if (this.state.clockInterval) {
+            clearInterval(this.state.clockInterval);
+        }
         const updateClock = () => {
             const clockEl = document.getElementById('live-clock');
             if (clockEl) {
                 const now = new Date();
                 clockEl.textContent = now.toLocaleDateString(i18n.currentLang, {
-                    weekday: 'long', year: 'numeric', month: 'long', day: 'numeric',
+                    weekday: 'short', year: 'numeric', month: 'short', day: 'numeric',
                     hour: '2-digit', minute: '2-digit', second: '2-digit'
                 });
             }
         };
         updateClock();
-        setInterval(updateClock, 1000);
+        this.state.clockInterval = setInterval(updateClock, 1000);
     },
 
     // --- Navigation Routing ---
