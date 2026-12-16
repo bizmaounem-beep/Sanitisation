@@ -58,13 +58,13 @@ class SanitationSystemTestCase(unittest.TestCase):
         
     def test_login_credentials(self):
         response = self.client.post('/api/auth/login', json={
-            'username': 'admin',
-            'password': 'admin'
+            'username': 'Admin',
+            'password': 'Admin2026'
         })
         data = json.loads(response.data)
         self.assertEqual(response.status_code, 200)
         self.assertIn('token', data)
-        self.assertEqual(data['user']['username'], 'admin')
+        self.assertEqual(data['user']['username'], 'Admin')
         self.assertEqual(data['user']['role'], 'coordinator')
         
     def test_login_worker_credentials(self):
@@ -98,7 +98,7 @@ class SanitationSystemTestCase(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
 
         # Login as coordinator
-        resp = self.client.post('/api/auth/login', json={'username': 'admin', 'password': 'admin'})
+        resp = self.client.post('/api/auth/login', json={'username': 'Admin', 'password': 'Admin2026'})
         admin_token = json.loads(resp.data)['token']
         
         # 2. Verify reset_requested is 1 in user list
@@ -150,7 +150,7 @@ class SanitationSystemTestCase(unittest.TestCase):
         
     def test_supervisor_password_reset(self):
         # Login as coordinator
-        resp = self.client.post('/api/auth/login', json={'username': 'admin', 'password': 'admin'})
+        resp = self.client.post('/api/auth/login', json={'username': 'Admin', 'password': 'Admin2026'})
         admin_token = json.loads(resp.data)['token']
         
         # Coordinator generates reset code for supervisor1 (id=2)
@@ -307,7 +307,7 @@ class SanitationSystemTestCase(unittest.TestCase):
         db.close()
         
         # 10. Login as Coordinator to validate task
-        resp = self.client.post('/api/auth/login', json={'username': 'admin', 'password': 'admin'})
+        resp = self.client.post('/api/auth/login', json={'username': 'Admin', 'password': 'Admin2026'})
         coord_token = json.loads(resp.data)['token']
         
         # 10. Coordinator approves task
@@ -368,7 +368,7 @@ class SanitationSystemTestCase(unittest.TestCase):
 
     def test_manual_backup(self):
         # 1. Login as coordinator
-        resp = self.client.post('/api/auth/login', json={'username': 'admin', 'password': 'admin'})
+        resp = self.client.post('/api/auth/login', json={'username': 'Admin', 'password': 'Admin2026'})
         token = json.loads(resp.data)['token']
         
         # 2. Trigger backup
@@ -377,7 +377,7 @@ class SanitationSystemTestCase(unittest.TestCase):
 
     def test_coordinator_user_update(self):
         # 1. Login as coordinator
-        resp = self.client.post('/api/auth/login', json={'username': 'admin', 'password': 'admin'})
+        resp = self.client.post('/api/auth/login', json={'username': 'Admin', 'password': 'Admin2026'})
         coord_token = json.loads(resp.data)['token']
         
         # 2. Update worker1's password and name
@@ -441,17 +441,17 @@ class SanitationSystemTestCase(unittest.TestCase):
     def test_audit_log_filters(self):
         import datetime
         # 1. Login as coordinator
-        resp = self.client.post('/api/auth/login', json={'username': 'admin', 'password': 'admin'})
+        resp = self.client.post('/api/auth/login', json={'username': 'Admin', 'password': 'Admin2026'})
         token = json.loads(resp.data)['token']
         
         # 2. Fetch audit logs filtered by username 'admin'
         resp = self.client.get('/api/audit', headers={'Authorization': f'Bearer {token}'}, query_string={
-            'username': 'admin'
+            'username': 'Admin'
         })
         self.assertEqual(resp.status_code, 200)
         logs = json.loads(resp.data)
         self.assertTrue(len(logs) > 0)
-        self.assertEqual(logs[0]['username'], 'admin')
+        self.assertEqual(logs[0]['username'], 'Admin')
         
         # Test with date range filters
         today = datetime.datetime.now().strftime('%Y-%m-%d')
@@ -467,7 +467,7 @@ class SanitationSystemTestCase(unittest.TestCase):
         import io
         import openpyxl
         # 1. Login as coordinator
-        resp = self.client.post('/api/auth/login', json={'username': 'admin', 'password': 'admin'})
+        resp = self.client.post('/api/auth/login', json={'username': 'Admin', 'password': 'Admin2026'})
         token = json.loads(resp.data)['token']
         
         # 2. Call export endpoint using header
@@ -486,7 +486,7 @@ class SanitationSystemTestCase(unittest.TestCase):
     def test_export_inventory_catalog(self):
         import io
         import openpyxl
-        resp = self.client.post('/api/auth/login', json={'username': 'admin', 'password': 'admin'})
+        resp = self.client.post('/api/auth/login', json={'username': 'Admin', 'password': 'Admin2026'})
         token = json.loads(resp.data)['token']
         
         resp_export = self.client.get('/api/inventory/export', query_string={'token': token})
@@ -504,7 +504,7 @@ class SanitationSystemTestCase(unittest.TestCase):
         import io
         import openpyxl
         # 1. Login as coordinator
-        resp = self.client.post('/api/auth/login', json={'username': 'admin', 'password': 'admin'})
+        resp = self.client.post('/api/auth/login', json={'username': 'Admin', 'password': 'Admin2026'})
         token = json.loads(resp.data)['token']
         
         # 2. Test export without filters
@@ -531,7 +531,7 @@ class SanitationSystemTestCase(unittest.TestCase):
         import io
         import openpyxl
         # 1. Login as coordinator
-        resp = self.client.post('/api/auth/login', json={'username': 'admin', 'password': 'admin'})
+        resp = self.client.post('/api/auth/login', json={'username': 'Admin', 'password': 'Admin2026'})
         token = json.loads(resp.data)['token']
         
         # 2. Test export without filters
@@ -548,15 +548,15 @@ class SanitationSystemTestCase(unittest.TestCase):
         # 3. Test with username filter
         resp_filtered = self.client.get('/api/audit/export', query_string={
             'token': token,
-            'username': 'admin'
+            'username': 'Admin'
         })
         self.assertEqual(resp_filtered.status_code, 200)
         wb_filt = openpyxl.load_workbook(io.BytesIO(resp_filtered.data))
         ws_filt = wb_filt.active
         self.assertTrue(ws_filt.max_row > 1)
-        # Ensure all rows (except header) have 'admin' as the actor (column 2)
+        # Ensure all rows (except header) have 'Admin' as the actor (column 2)
         for row in range(2, ws_filt.max_row + 1):
-            self.assertEqual(ws_filt.cell(row=row, column=2).value, 'admin')
+            self.assertEqual(ws_filt.cell(row=row, column=2).value, 'Admin')
 
     def test_supervisor_validation(self):
         # 1. Login as supervisor
@@ -676,8 +676,8 @@ class SanitationSystemTestCase(unittest.TestCase):
     def test_security_headers(self):
         """All API responses must include hardened HTTP security headers."""
         response = self.client.post('/api/auth/login', json={
-            'username': 'admin',
-            'password': 'admin'
+            'username': 'Admin',
+            'password': 'Admin2026'
         })
         self.assertEqual(response.status_code, 200)
 
@@ -720,7 +720,7 @@ class SanitationSystemTestCase(unittest.TestCase):
     def test_tasks_enhanced_operations(self):
         """Test task creation with location photo, task editing, and task deleting."""
         # 1. Login as coordinator
-        resp = self.client.post('/api/auth/login', json={'username': 'admin', 'password': 'admin'})
+        resp = self.client.post('/api/auth/login', json={'username': 'Admin', 'password': 'Admin2026'})
         token = json.loads(resp.data)['token']
         
         # 2. Login as worker
@@ -788,7 +788,7 @@ class SanitationSystemTestCase(unittest.TestCase):
         import openpyxl
 
         # 1. Login as coordinator
-        resp = self.client.post('/api/auth/login', json={'username': 'admin', 'password': 'admin'})
+        resp = self.client.post('/api/auth/login', json={'username': 'Admin', 'password': 'Admin2026'})
         token = json.loads(resp.data)['token']
 
         # 2. Call tasks export endpoint
