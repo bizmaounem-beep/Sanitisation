@@ -489,7 +489,7 @@ class SanitationSystemTestCase(unittest.TestCase):
         resp = self.client.post('/api/auth/login', json={'username': 'Admin', 'password': 'Admin2026'})
         token = json.loads(resp.data)['token']
         
-        resp_export = self.client.get('/api/inventory/export', query_string={'token': token})
+        resp_export = self.client.get('/api/inventory/export', headers={'Authorization': f'Bearer {token}'})
         self.assertEqual(resp_export.status_code, 200)
         self.assertEqual(resp_export.mimetype, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
         
@@ -508,7 +508,7 @@ class SanitationSystemTestCase(unittest.TestCase):
         token = json.loads(resp.data)['token']
         
         # 2. Test export without filters
-        resp_export = self.client.get('/api/inventory/logs/export', query_string={'token': token})
+        resp_export = self.client.get('/api/inventory/logs/export', headers={'Authorization': f'Bearer {token}'})
         self.assertEqual(resp_export.status_code, 200)
         
         wb = openpyxl.load_workbook(io.BytesIO(resp_export.data))
@@ -518,8 +518,7 @@ class SanitationSystemTestCase(unittest.TestCase):
         self.assertEqual(headers, ["Timestamp", "Product Name", "Quantity Consumed", "Unit", "Task ID", "Logged By", "Notes"])
         
         # 3. Test with filters
-        resp_filtered = self.client.get('/api/inventory/logs/export', query_string={
-            'token': token,
+        resp_filtered = self.client.get('/api/inventory/logs/export', headers={'Authorization': f'Bearer {token}'}, query_string={
             'username': 'non_existent_user'
         })
         self.assertEqual(resp_filtered.status_code, 200)
@@ -535,7 +534,7 @@ class SanitationSystemTestCase(unittest.TestCase):
         token = json.loads(resp.data)['token']
         
         # 2. Test export without filters
-        resp_export = self.client.get('/api/audit/export', query_string={'token': token})
+        resp_export = self.client.get('/api/audit/export', headers={'Authorization': f'Bearer {token}'})
         self.assertEqual(resp_export.status_code, 200)
         self.assertEqual(resp_export.mimetype, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
         
@@ -546,8 +545,7 @@ class SanitationSystemTestCase(unittest.TestCase):
         self.assertEqual(headers, ["Timestamp", "Actor", "Role", "Action Code", "Details"])
         
         # 3. Test with username filter
-        resp_filtered = self.client.get('/api/audit/export', query_string={
-            'token': token,
+        resp_filtered = self.client.get('/api/audit/export', headers={'Authorization': f'Bearer {token}'}, query_string={
             'username': 'Admin'
         })
         self.assertEqual(resp_filtered.status_code, 200)
@@ -792,7 +790,7 @@ class SanitationSystemTestCase(unittest.TestCase):
         token = json.loads(resp.data)['token']
 
         # 2. Call tasks export endpoint
-        resp_export = self.client.get('/api/tasks/export', query_string={'token': token})
+        resp_export = self.client.get('/api/tasks/export', headers={'Authorization': f'Bearer {token}'})
         self.assertEqual(resp_export.status_code, 200)
         self.assertEqual(
             resp_export.mimetype,
@@ -813,7 +811,7 @@ class SanitationSystemTestCase(unittest.TestCase):
         # 4. Worker cannot access the export endpoint (forbidden)
         resp_worker = self.client.post('/api/auth/login', json={'username': 'worker1', 'password': 'password'})
         worker_token = json.loads(resp_worker.data)['token']
-        resp_denied = self.client.get('/api/tasks/export', query_string={'token': worker_token})
+        resp_denied = self.client.get('/api/tasks/export', headers={'Authorization': f'Bearer {worker_token}'})
         self.assertEqual(resp_denied.status_code, 403)
 
 if __name__ == '__main__':

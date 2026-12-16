@@ -226,9 +226,7 @@ def get_current_user():
     auth_header = request.headers.get('Authorization', None)
     token = None
     if auth_header and auth_header.startswith('Bearer '):
-        token = auth_header.split(' ')[1]
-    if not token:
-        token = request.args.get('token')
+        token = auth_header.split(' ', 1)[1]
 
     if not token:
         return None
@@ -542,6 +540,7 @@ def auth_request_reset():
 
 
 @app.route('/api/auth/recover', methods=['POST'])
+@limiter.limit('5 per 15 minutes')
 def auth_recover():
     data = request.json or {}
     username = data.get('username')
@@ -573,6 +572,7 @@ def auth_recover():
 
 
 @app.route('/api/auth/reset_password', methods=['POST'])
+@limiter.limit('5 per 15 minutes')
 def auth_reset_password():
     data = request.json or {}
     username = data.get('username')
@@ -711,7 +711,7 @@ def users_update_delete(user_id):
 @app.route('/api/users/<int:user_id>/reset_code', methods=['POST'])
 @login_required(['coordinator'])
 def users_generate_reset_code(user_id):
-    import random
+    import secrets
     db = get_db()
     current_user = get_current_user()
     
@@ -719,7 +719,7 @@ def users_generate_reset_code(user_id):
     if not user:
         return jsonify({'message': 'User not found or inactive'}), 404
         
-    code = f"{random.randint(100000, 999999)}"
+    code = f"{secrets.randbelow(900000) + 100000}"
     expires_at = (datetime.datetime.now() + datetime.timedelta(hours=24)).strftime('%Y-%m-%d %H:%M:%S')
     
     db.execute(
@@ -2177,4 +2177,5 @@ if __name__ == '__main__':
     print(f" * Access URL for devices on the same Wi-Fi:")
     print(f"   -> http://{local_ip}:5000")
     print("=" * 60 + "\n")
-    app.run(host='0.0.0.0', port=5000, debug=True)
+    debug_mode = os.environ.get('FLASK_DEBUG') == '1'
+    app.run(host='0.0.0.0', port=5000, debug=debug_mode)

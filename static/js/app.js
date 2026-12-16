@@ -31,9 +31,9 @@ const App = {
 
         const toast = document.createElement('div');
         toast.className = `toast toast-${type}`;
-        toast.innerHTML = `
-            <span>${message}</span>
-        `;
+        const span = document.createElement('span');
+        span.textContent = message;
+        toast.appendChild(span);
         container.appendChild(toast);
 
         setTimeout(() => {
@@ -48,7 +48,7 @@ const App = {
         const sizeSm = sizeClass.includes('avatar-sm');
 
         if (user.profile_image) {
-            return `<img src="/static/uploads/${user.profile_image}" class="avatar ${sizeClass}" alt="${user.name}">`;
+            return `<img src="/static/uploads/${this.escapeHTML(user.profile_image)}" class="avatar ${sizeClass}" alt="${this.escapeHTML(user.name)}">`;
         }
 
         const nameParts = (user.name || 'U').trim().split(/\s+/);
@@ -66,7 +66,7 @@ const App = {
         if (sizeLg) placeholderSizeClass = 'avatar-placeholder-lg';
         if (sizeSm) placeholderSizeClass = 'avatar-placeholder-sm';
 
-        return `<div class="avatar-placeholder ${placeholderSizeClass}">${initials}</div>`;
+        return `<div class="avatar-placeholder ${placeholderSizeClass}">${this.escapeHTML(initials)}</div>`;
     },
 
     handleUserPhotoUpload(input, containerId, dataFieldId) {
@@ -180,8 +180,8 @@ const App = {
         userSection.innerHTML = `
             ${this.renderAvatar(u, 'avatar-sm')}
             <div style="display:flex; flex-direction:column; min-width:0;">
-                <div style="font-weight:600; font-size:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${u.name}</div>
-                <div style="font-size:11px; color:var(--text-secondary);">${i18n.t(u.role)}</div>
+                <div style="font-weight:500; font-size:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;"><bdi>${this.escapeHTML(u.name)}</bdi></div>
+                <div style="font-size:12px; color:var(--text-secondary);">${this.escapeHTML(i18n.t(u.role))}</div>
             </div>
         `;
     },
@@ -505,8 +505,8 @@ const App = {
                         <div id="sidebar-user-section" style="display:flex; align-items:center; gap:12px; min-width:0; width:100%;">
                             ${this.renderAvatar(this.state.currentUser, 'avatar-sm')}
                             <div style="display:flex; flex-direction:column; overflow:hidden;">
-                                <span style="font-weight:600; font-size:14px; color:var(--text-primary); text-overflow:ellipsis; overflow:hidden; white-space:nowrap;">${this.state.currentUser.name}</span>
-                                <span style="font-size:11px; color:var(--text-secondary); text-overflow:ellipsis; overflow:hidden; white-space:nowrap;">@${this.state.currentUser.username}</span>
+                                <span style="font-weight:500; font-size:14px; color:var(--text-primary); text-overflow:ellipsis; overflow:hidden; white-space:nowrap;"><bdi>${this.escapeHTML(this.state.currentUser.name)}</bdi></span>
+                                <span style="font-size:12px; color:var(--text-secondary); text-overflow:ellipsis; overflow:hidden; white-space:nowrap;"><bdi dir="ltr">@${this.escapeHTML(this.state.currentUser.username)}</bdi></span>
                             </div>
                         </div>
                     </div>
@@ -577,9 +577,9 @@ const App = {
                             <div id="live-clock" style="font-size: 14px; font-weight: 500; color: var(--text-secondary);"></div>
                             
                             <!-- Role Badge -->
-                            <div class="user-badge user-role-${this.state.currentUser.role} flex-gap-12" id="header-user-badge">
+                            <div class="user-badge user-role-${this.escapeHTML(this.state.currentUser.role)} flex-gap-12" id="header-user-badge">
                                 ${this.renderAvatar(this.state.currentUser, 'avatar-sm')}
-                                <span>${this.state.currentUser.name} (${i18n.t(this.state.currentUser.role)})</span>
+                                <span><bdi>${this.escapeHTML(this.state.currentUser.name)}</bdi> (${this.escapeHTML(i18n.t(this.state.currentUser.role))})</span>
                             </div>
                             
                             <!-- Language Dropdown selector -->
@@ -1055,25 +1055,24 @@ const App = {
                     ${stockAlertsHTML}
                 `;
             } else if (role === 'worker') {
-                // Simplified view for worker dashboard focusing on tasks
                 container.innerHTML = `
                     <div class="glass-panel">
-                        <h2>Welcome, ${this.state.currentUser.name}!</h2>
-                        <p style="color: var(--text-secondary); margin-top:8px;">Access your operational panel below to check your assigned work schedules and log materials.</p>
+                        <h2>${this.escapeHTML(this.state.currentUser.name)} — <span data-i18n="nav_tasks">Sanitation Tasks</span></h2>
+                        <p style="color: var(--text-secondary); margin-top:8px;">Check your assigned sanitation schedule, record washdown evidence, and log material consumption.</p>
                         <button class="btn btn-primary mt-24" onclick="App.switchView('tasks')" data-i18n="nav_tasks">Go to Tasks</button>
                     </div>
                 `;
             } else if (role === 'validator') {
                 container.innerHTML = `
                     <div class="glass-panel">
-                        <h2>Welcome, Quality Validator!</h2>
-                        <p style="color: var(--text-secondary); margin-top:8px;">Review, approve, and reject finished industrial sanitation operations from the factory dashboard.</p>
+                        <h2 data-i18n="validator">Maintenance Representative</h2>
+                        <p style="color: var(--text-secondary); margin-top:8px;">Review completed sanitation runs, inspect before and after photos, and record approval or rejection.</p>
                         <button class="btn btn-primary mt-24" onclick="App.switchView('tasks')" data-i18n="nav_tasks">Go to Tasks</button>
                     </div>
                 `;
             }
         } catch (err) {
-            container.innerHTML = `<div class="glass-panel text-danger">Error loading dashboard: ${err.message}</div>`;
+            container.innerHTML = `<div class="glass-panel text-danger">Error loading dashboard: ${this.escapeHTML(err.message)}</div>`;
         }
         i18n.translateDOM();
     },
@@ -1260,12 +1259,12 @@ const App = {
                         <div class="flex-gap-12">
                             ${this.renderAvatar(u, 'avatar-sm')}
                             <div style="display:flex; flex-direction:column;">
-                                <div style="font-weight:600;">${u.name}</div>
-                                <div style="font-size:12px; color:var(--text-secondary);">@${u.username}</div>
+                                <div style="font-weight:500;"><bdi>${this.escapeHTML(u.name)}</bdi></div>
+                                <div style="font-size:12px; color:var(--text-secondary);"><bdi dir="ltr">@${this.escapeHTML(u.username)}</bdi></div>
                             </div>
                         </div>
                     </td>
-                    <td><span class="user-role-${u.role}">${i18n.t(u.role)}</span></td>
+                    <td><span class="user-role-${this.escapeHTML(u.role)}">${this.escapeHTML(i18n.t(u.role))}</span></td>
                     <td><span class="status-badge badge-${u.is_active ? 'active' : 'inactive'}">${u.is_active ? i18n.t('active') : i18n.t('inactive')}</span></td>
                     <td>
                         <div style="display:flex; gap:8px;">
@@ -1750,9 +1749,9 @@ const App = {
                 ${children.map(c => `
                     <li class="tree-node">
                         <div class="node-item" onclick="App.openEditNodeModal(${c.id})">
-                            <span class="node-type-badge type-${c.type}">${i18n.t(c.type)}</span>
-                            <span style="font-weight:600;">${c.name}</span>
-                            <span class="status-badge badge-${c.status}">${i18n.t(c.status)}</span>
+                            <span class="node-type-badge type-${this.escapeHTML(c.type)}">${this.escapeHTML(i18n.t(c.type))}</span>
+                            <span style="font-weight:500;"><bdi>${this.escapeHTML(c.name)}</bdi></span>
+                            <span class="status-badge badge-${this.escapeHTML(c.status)}">${this.escapeHTML(i18n.t(c.status))}</span>
                         </div>
                         ${this.buildHTMLTree(nodes, c.id)}
                     </li>
@@ -3554,7 +3553,7 @@ const App = {
         // Load consumed materials
         const consList = document.getElementById('validate-consumptions-list');
         if (task.consumptions && task.consumptions.length > 0) {
-            consList.innerHTML = task.consumptions.map(c => `<div>🧪 ${c.item_name}: <b>${c.quantity_used} ${c.unit}</b></div>`).join('');
+            consList.innerHTML = task.consumptions.map(c => `<div class="consumption-row"><span>${this.escapeHTML(c.item_name)}</span><span class="mono-num">${this.escapeHTML(c.quantity_used)} ${this.escapeHTML(c.unit)}</span></div>`).join('');
         } else {
             consList.innerHTML = 'None';
         }
@@ -3581,7 +3580,7 @@ const App = {
         // Load consumed materials
         const consList = document.getElementById('details-consumptions-list');
         if (task.consumptions && task.consumptions.length > 0) {
-            consList.innerHTML = task.consumptions.map(c => `<div>🧪 ${c.item_name}: <b>${c.quantity_used} ${c.unit}</b></div>`).join('');
+            consList.innerHTML = task.consumptions.map(c => `<div class="consumption-row"><span>${this.escapeHTML(c.item_name)}</span><span class="mono-num">${this.escapeHTML(c.quantity_used)} ${this.escapeHTML(c.unit)}</span></div>`).join('');
         } else {
             consList.innerHTML = 'None';
         }
@@ -3888,50 +3887,57 @@ const App = {
         }
     },
 
-    exportReportsToExcel() {
-        const token = API.getToken();
-        if (token) {
-            const start_date = document.getElementById('rep-start-date') ? document.getElementById('rep-start-date').value : '';
-            const end_date = document.getElementById('rep-end-date') ? document.getElementById('rep-end-date').value : '';
-            let url = `/api/reports/export?token=${token}`;
-            if (start_date) url += `&start_date=${start_date}`;
-            if (end_date) url += `&end_date=${end_date}`;
-            window.location.href = url;
+    async exportReportsToExcel() {
+        try {
+            const params = new URLSearchParams();
+            const start_date = document.getElementById('rep-start-date')?.value || '';
+            const end_date = document.getElementById('rep-end-date')?.value || '';
+            if (start_date) params.append('start_date', start_date);
+            if (end_date) params.append('end_date', end_date);
+            const qs = params.toString() ? `?${params.toString()}` : '';
+            await API.downloadFile(`/api/reports/export${qs}`, 'Sanitation_Report.xlsx');
+        } catch (err) {
+            this.showToast(err.message, 'error');
         }
     },
 
-    exportInventoryToExcel() {
-        const token = API.getToken();
-        if (token) {
-            window.location.href = `/api/inventory/export?token=${token}`;
+    async exportInventoryToExcel() {
+        try {
+            await API.downloadFile('/api/inventory/export', 'Inventory_Catalog.xlsx');
+        } catch (err) {
+            this.showToast(err.message, 'error');
         }
     },
 
-    exportAuditToExcel() {
-        const token = API.getToken();
-        if (token) {
-            const start_date = document.getElementById('audit-start-date').value;
-            const end_date = document.getElementById('audit-end-date').value;
-            const username = document.getElementById('audit-user-select').value;
-            let url = `/api/audit/export?token=${token}`;
-            if (start_date) url += `&start_date=${start_date}`;
-            if (end_date) url += `&end_date=${end_date}`;
-            if (username) url += `&username=${username}`;
-            window.location.href = url;
+    async exportAuditToExcel() {
+        try {
+            const params = new URLSearchParams();
+            const start_date = document.getElementById('audit-start-date')?.value || '';
+            const end_date = document.getElementById('audit-end-date')?.value || '';
+            const username = document.getElementById('audit-user-select')?.value || '';
+            if (start_date) params.append('start_date', start_date);
+            if (end_date) params.append('end_date', end_date);
+            if (username) params.append('username', username);
+            const qs = params.toString() ? `?${params.toString()}` : '';
+            await API.downloadFile(`/api/audit/export${qs}`, 'Audit_Trail.xlsx');
+        } catch (err) {
+            this.showToast(err.message, 'error');
         }
     },
 
-    exportConsumptionsToExcel() {
-        const token = API.getToken();
-        if (token) {
-            window.location.href = `/api/inventory/logs/export?token=${token}`;
+    async exportConsumptionsToExcel() {
+        try {
+            await API.downloadFile('/api/inventory/logs/export', 'Consumption_Logs.xlsx');
+        } catch (err) {
+            this.showToast(err.message, 'error');
         }
     },
 
-    exportTasksToExcel() {
-        const token = API.getToken();
-        if (token) {
-            window.location.href = `/api/tasks/export?token=${token}`;
+    async exportTasksToExcel() {
+        try {
+            await API.downloadFile('/api/tasks/export', 'Sanitation_Tasks.xlsx');
+        } catch (err) {
+            this.showToast(err.message, 'error');
         }
     }
 };

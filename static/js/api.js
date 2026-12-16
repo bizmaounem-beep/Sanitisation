@@ -22,6 +22,22 @@ const API = {
     },
 
     // HTTP helpers
+    async handleResponse(response, fallbackMsg = 'API request failed') {
+        const data = await response.json();
+        if (!response.ok) {
+            if (response.status === 401) {
+                this.clearSession();
+                if (window.App && typeof window.App.showLoginPortal === 'function') {
+                    window.App.showToast('Session expired. Please log in again.', 'warning');
+                    window.App.showLoginPortal();
+                }
+                return;
+            }
+            throw new Error(data.message || fallbackMsg);
+        }
+        return data;
+    },
+
     async request(url, options = {}) {
         const headers = {
             'Content-Type': 'application/json',
@@ -33,27 +49,9 @@ const API = {
             headers['Authorization'] = `Bearer ${token}`;
         }
 
-        const config = {
-            ...options,
-            headers
-        };
-
         try {
-            const response = await fetch(url, config);
-            const data = await response.json();
-            if (!response.ok) {
-                // Session expired or invalid token — force re-login
-                if (response.status === 401) {
-                    this.clearSession();
-                    if (window.App && typeof window.App.showLoginPortal === 'function') {
-                        window.App.showToast('Session expired. Please log in again.', 'warning');
-                        window.App.showLoginPortal();
-                    }
-                    return; // Stop propagation — don't throw
-                }
-                throw new Error(data.message || 'API request failed');
-            }
-            return data;
+            const response = await fetch(url, { ...options, headers });
+            return await this.handleResponse(response, 'API request failed');
         } catch (error) {
             console.error(`API Error on ${url}:`, error);
             throw error;
@@ -61,42 +59,55 @@ const API = {
     },
 
     async uploadRequest(url, formData, options = {}) {
-        const headers = {
-            ...options.headers
-        };
-
+        const headers = { ...options.headers };
         const token = this.getToken();
         if (token) {
             headers['Authorization'] = `Bearer ${token}`;
         }
 
-        const config = {
-            ...options,
-            method: 'POST',
-            body: formData,
-            headers
-        };
-
         try {
-            const response = await fetch(url, config);
-            const data = await response.json();
-            if (!response.ok) {
-                // Session expired or invalid token — force re-login
-                if (response.status === 401) {
-                    this.clearSession();
-                    if (window.App && typeof window.App.showLoginPortal === 'function') {
-                        window.App.showToast('Session expired. Please log in again.', 'warning');
-                        window.App.showLoginPortal();
-                    }
-                    return;
-                }
-                throw new Error(data.message || 'Upload failed');
-            }
-            return data;
+            const response = await fetch(url, { ...options, method: 'POST', body: formData, headers });
+            return await this.handleResponse(response, 'Upload failed');
         } catch (error) {
             console.error(`API Upload Error on ${url}:`, error);
             throw error;
         }
+    },
+
+    async downloadFile(url, fallbackFilename = 'export.xlsx') {
+        const headers = {};
+        const token = this.getToken();
+        if (token) {
+            headers['Authorization'] = `Bearer ${token}`;
+        }
+
+        const response = await fetch(url, { method: 'GET', headers });
+        if (!response.ok) {
+            if (response.status === 401) {
+                this.clearSession();
+                if (window.App && typeof window.App.showLoginPortal === 'function') {
+                    window.App.showToast('Session expired. Please log in again.', 'warning');
+                    window.App.showLoginPortal();
+                }
+                return;
+            }
+            const errData = await response.json().catch(() => ({}));
+            throw new Error(errData.message || 'Export failed');
+        }
+
+        const blob = await response.blob();
+        const disposition = response.headers.get('Content-Disposition') || '';
+        const match = disposition.match(/filename\*?=(?:UTF-8'')?["']?([^"';]+)["']?/i);
+        const filename = match ? decodeURIComponent(match[1]) : fallbackFilename;
+
+        const blobUrl = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = blobUrl;
+        link.download = filename;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
     },
 
     // --- Authentication ---
