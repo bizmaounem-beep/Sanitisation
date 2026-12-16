@@ -228,7 +228,12 @@ const i18n = {
             reports_filters_title: "Report Date Filtering",
             rep_productivity_desc: "Average duration taken by each sanitation worker to complete assigned cleaning protocols.",
             rep_machine_clean_time_desc: "Comparison of average sanitation cycle durations across different equipment and production lines.",
-            rep_supervisor_perf_desc: "Distribution of operational sanitation tasks delegated and initiated by each supervisor."
+            rep_supervisor_perf_desc: "Distribution of operational sanitation tasks delegated and initiated by each supervisor.",
+            metric_avg_clean_time: "Average clean time (mins)",
+            no_data: "No data available",
+            backup_title: "System Administration & Backup",
+            backup_desc: "Trigger manual database snapshots locally. Automated backups run every 24 hours.",
+            btn_backup_now: "Backup SQLite Database Now"
         },
         fr: {
             app_title: "Système de Gestion de l'Assainissement",
@@ -443,7 +448,12 @@ const i18n = {
             reports_filters_title: "Filtrage des dates du rapport",
             rep_productivity_desc: "Durée moyenne prise par chaque agent d'assainissement pour compléter les protocoles de nettoyage assignés.",
             rep_machine_clean_time_desc: "Comparaison des durées moyennes des cycles d'assainissement entre différents équipements et lignes de production.",
-            rep_supervisor_perf_desc: "Répartition des tâches d'assainissement opérationnelles déléguées et initiées par chaque superviseur."
+            rep_supervisor_perf_desc: "Répartition des tâches d'assainissement opérationnelles déléguées et initiées par chaque superviseur.",
+            metric_avg_clean_time: "Temps moyen de nettoyage (min)",
+            no_data: "Aucune donnée disponible",
+            backup_title: "Administration système et sauvegarde",
+            backup_desc: "Déclenchez des sauvegardes locales manuelles. Les sauvegardes automatiques s'exécutent toutes les 24 heures.",
+            btn_backup_now: "Sauvegarder la base SQLite"
         },
         ar: {
             app_title: "نظام إدارة عمليات التعقيم والنظافة",
@@ -658,7 +668,12 @@ const i18n = {
             reports_filters_title: "تصفية تاريخ التقارير",
             rep_productivity_desc: "متوسط الوقت الذي يستغرقه كل عامل تعقيم لإكمال بروتوكولات التنظيف المعينة.",
             rep_machine_clean_time_desc: "مقارنة متوسط فترات دورة التعقيم عبر مختلف المعدات وخطوط الإنتاج.",
-            rep_supervisor_perf_desc: "توزيع مهام التعقيم التشغيلية المفوضة والمدشنة بواسطة كل مشرف."
+            rep_supervisor_perf_desc: "توزيع مهام التعقيم التشغيلية المفوضة والمدشنة بواسطة كل مشرف.",
+            metric_avg_clean_time: "متوسط وقت التنظيف (دقيقة)",
+            no_data: "لا توجد بيانات متاحة",
+            backup_title: "إدارة النظام والنسخ الاحتياطي",
+            backup_desc: "أنشئ نسخة احتياطية يدوية لقاعدة البيانات محلياً. يتم تشغيل النسخ التلقائي كل 24 ساعة.",
+            btn_backup_now: "نسخ احتياطي الآن"
         }
     },
     

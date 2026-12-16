@@ -3802,10 +3802,10 @@ const App = {
         if (role === 'coordinator') {
             backupSettingsHTML = `
                 <div class="glass-panel mt-24">
-                    <h3>System Administration & Backup</h3>
-                    <p style="color:var(--text-secondary); margin-top:8px; font-size:14px;">Trigger manual database snapshots or restore system checkpoints locally. Databases automatically backup every 24 hours.</p>
+                    <h3 data-i18n="backup_title">System Administration & Backup</h3>
+                    <p data-i18n="backup_desc" style="color:var(--text-secondary); margin-top:8px; font-size:14px;">Trigger manual database snapshots locally. Automated backups run every 24 hours.</p>
                     <div class="mt-24">
-                        <button class="btn btn-primary" onclick="App.triggerManualBackup()" data-i18n="btn_confirm">Backup SQLite Database Now</button>
+                        <button class="btn btn-primary" onclick="App.triggerManualBackup()" data-i18n="btn_backup_now">Backup SQLite Database Now</button>
                     </div>
                 </div>
             `;
