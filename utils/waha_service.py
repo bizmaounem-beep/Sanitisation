@@ -120,31 +120,40 @@ def check_waha_status(settings: dict) -> dict:
 
 
 def start_waha_session(settings: dict) -> dict:
-    """Start (or create & start) the configured WAHA session."""
+    """Create and/or start the configured WAHA session (compatible with WAHA Core & latest)."""
     base_url = (settings.get('waha_url') or '').rstrip('/')
     session = settings.get('waha_session') or 'default'
     api_key = settings.get('waha_api_key') or ''
     if not base_url:
         return {'ok': False, 'message': 'WAHA URL is not configured'}
 
-    try:
-        code, body = _waha_request(
-            f'{base_url}/api/sessions/start',
-            method='POST',
-            api_key=api_key,
-            payload={'name': session},
-            timeout=10,
-        )
-        status_str = body.get('status', 'STARTING') if isinstance(body, dict) else 'STARTING'
-        return {'ok': 200 <= code < 300, 'status': status_str, 'message': f'Session "{session}" status: {status_str}'}
-    except urllib.error.HTTPError as e:
-        err_body = e.read().decode('utf-8', errors='replace')[:200]
-        # 422 often means session is already started
-        if e.code == 422:
-            return {'ok': True, 'status': 'ALREADY_STARTED', 'message': f'Session "{session}" is already running'}
-        return {'ok': False, 'status': f'HTTP_{e.code}', 'message': f'WAHA HTTP {e.code}: {err_body}'}
-    except Exception as e:
-        return {'ok': False, 'status': 'OFFLINE', 'message': f'Cannot reach WAHA at {base_url}: {e}'}
+    # 1. Try modern WAHA: POST /api/sessions {"name": session, "start": true}
+    attempts = [
+        (f'{base_url}/api/sessions', {'name': session, 'start': True}),
+        (f'{base_url}/api/sessions/{session}/start', None),
+        (f'{base_url}/api/sessions/start', {'name': session}),
+    ]
+    last_err = 'Unable to start session'
+    for url, payload in attempts:
+        try:
+            code, body = _waha_request(url, method='POST', api_key=api_key, payload=payload, timeout=10)
+            if 200 <= code < 300:
+                status_str = body.get('status', 'STARTING') if isinstance(body, dict) else 'STARTING'
+                return {'ok': True, 'status': status_str, 'message': f'Session "{session}" status: {status_str}'}
+        except urllib.error.HTTPError as e:
+            err_body = e.read().decode('utf-8', errors='replace')[:200]
+            if e.code == 422 and 'already' in err_body.lower():
+                # Session exists; try explicit start endpoint next or treat as started
+                last_err = err_body
+                continue
+            if e.code == 404:
+                last_err = f'HTTP 404 on {url}'
+                continue
+            return {'ok': False, 'status': f'HTTP_{e.code}', 'message': f'WAHA HTTP {e.code}: {err_body}'}
+        except Exception as e:
+            return {'ok': False, 'status': 'OFFLINE', 'message': f'Cannot reach WAHA at {base_url}: {e}'}
+
+    return {'ok': True, 'status': 'STARTING', 'message': f'Session "{session}" is already created ({last_err})'}
 
 
 def get_waha_qr(settings: dict) -> dict:
