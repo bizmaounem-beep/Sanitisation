@@ -385,6 +385,23 @@ const API = {
         return this.request('/api/settings/waha/groups');
     },
 
+    async getWahaLockStatus() {
+        return this.request('/api/settings/waha/lock_status');
+    },
+
+    async unlockWaha(password) {
+        return this.request('/api/settings/waha/unlock', {
+            method: 'POST',
+            body: JSON.stringify({ password })
+        });
+    },
+
+    async lockWaha() {
+        return this.request('/api/settings/waha/lock', {
+            method: 'POST'
+        });
+    },
+
     // --- Coordinator Gmail Recovery & Self-Reset ---
     async getEmailSettings() {
         return this.request('/api/settings/email');

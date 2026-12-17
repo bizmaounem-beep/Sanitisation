@@ -953,34 +953,27 @@ const App = {
         this.startLiveClock();
         this.updateThemeToggleIcon();
 
-        // Show/hide menu based on permissions
+        // Show/hide menu based on per-user screen permissions (or role defaults)
         const role = this.state.currentUser.role;
-        if (role === 'coordinator') {
-            document.getElementById('menu-users').style.display = 'block';
-            document.getElementById('menu-facility').style.display = 'block';
-            document.getElementById('menu-protocols').style.display = 'block';
-            document.getElementById('menu-inventory').style.display = 'block';
-            document.getElementById('menu-audit').style.display = 'block';
-            document.getElementById('menu-reports').style.display = 'block';
-            document.getElementById('menu-waha').style.display = 'block';
-        } else if (role === 'supervisor') {
-            document.getElementById('menu-facility').style.display = 'block';
-            document.getElementById('menu-protocols').style.display = 'block';
-            document.getElementById('menu-inventory').style.display = 'block';
-            document.getElementById('menu-reports').style.display = 'block';
-        } else if (role === 'worker') {
-            document.getElementById('menu-dashboard').style.display = 'none';
-        }
+        this.ALL_SCREEN_KEYS.forEach(key => {
+            const el = document.getElementById(`menu-${key}`);
+            if (el) {
+                el.style.display = this.hasScreenPermission(key) ? 'block' : 'none';
+            }
+        });
 
         // Set language
         i18n.setLanguage(i18n.currentLang);
 
-        // Display dashboard or tasks depending on role (only on first login)
+        // Display first permitted view on login
         if (resetView) {
-            if (role === 'worker') {
+            if (role === 'worker' && this.hasScreenPermission('tasks')) {
                 this.switchView('tasks');
-            } else {
+            } else if (this.hasScreenPermission('dashboard')) {
                 this.switchView('dashboard');
+            } else {
+                const firstAllowed = this.ALL_SCREEN_KEYS.find(k => this.hasScreenPermission(k)) || 'tasks';
+                this.switchView(firstAllowed);
             }
         }
 
@@ -1006,8 +999,56 @@ const App = {
         this.state.clockInterval = setInterval(updateClock, 1000);
     },
 
+    ALL_SCREEN_KEYS: ['dashboard', 'tasks', 'inventory', 'protocols', 'facility', 'users', 'audit', 'reports', 'waha'],
+
+    DEFAULT_ROLE_PERMISSIONS: {
+        coordinator: ['dashboard', 'tasks', 'inventory', 'protocols', 'facility', 'users', 'audit', 'reports', 'waha'],
+        supervisor: ['dashboard', 'tasks', 'inventory', 'protocols', 'facility', 'reports'],
+        worker: ['tasks'],
+        validator: ['dashboard', 'tasks'],
+    },
+
+    hasScreenPermission(viewName) {
+        const user = this.state.currentUser;
+        if (!user) return false;
+        if (user.role === 'coordinator') return true;
+        if (Array.isArray(user.permissions)) {
+            return user.permissions.includes(viewName);
+        }
+        const defaults = this.DEFAULT_ROLE_PERMISSIONS[user.role] || ['tasks'];
+        return defaults.includes(viewName);
+    },
+
+    renderPermissionsCheckboxes(prefix, selectedList) {
+        const set = new Set(selectedList || []);
+        return this.ALL_SCREEN_KEYS.map(key => `
+            <label class="step-checklist-item" style="margin:0;">
+                <input type="checkbox" class="step-checklist-checkbox" data-perm-prefix="${prefix}" value="${key}" ${set.has(key) ? 'checked' : ''}>
+                <span data-i18n="nav_${key}" style="font-size:13px;">${this.escapeHTML(i18n.t(`nav_${key}`))}</span>
+            </label>
+        `).join('');
+    },
+
+    readPermissionsCheckboxes(prefix) {
+        return Array.from(document.querySelectorAll(`input[data-perm-prefix="${prefix}"]:checked`)).map(el => el.value);
+    },
+
+    applyRoleDefaultPermissions(prefix, role) {
+        const defaults = new Set(this.DEFAULT_ROLE_PERMISSIONS[role] || ['tasks']);
+        document.querySelectorAll(`input[data-perm-prefix="${prefix}"]`).forEach(el => {
+            el.checked = defaults.has(el.value);
+        });
+    },
+
     // --- Navigation Routing ---
     switchView(viewName) {
+        if (!this.hasScreenPermission(viewName)) {
+            const fallback = this.ALL_SCREEN_KEYS.find(k => this.hasScreenPermission(k)) || 'tasks';
+            if (fallback !== viewName) {
+                this.showToast('You do not have permission to access that screen.', 'warning');
+                viewName = fallback;
+            }
+        }
         this.state.currentView = viewName;
         // Remember last view so page reload restores position
         localStorage.setItem('sms_last_view', viewName);
@@ -1446,12 +1487,21 @@ const App = {
                         </div>
                         <div class="form-group">
                             <label data-i18n="type">User Role</label>
-                            <select id="user-role" class="form-control" required>
+                            <select id="user-role" class="form-control" required onchange="App.applyRoleDefaultPermissions('create-user', this.value)">
                                 <option value="coordinator" data-i18n="coordinator">Sanitation Coordinator</option>
                                 <option value="supervisor" data-i18n="supervisor">Sanitation Supervisor</option>
                                 <option value="worker" data-i18n="worker">Sanitation Worker</option>
                                 <option value="validator" data-i18n="validator">Maintenance Representative</option>
                             </select>
+                        </div>
+                        <div class="form-group">
+                            <div class="flex-between" style="margin-bottom:6px;">
+                                <label data-i18n="screen_permissions_label" style="margin:0;">Allowed Screens (Custom Access)</label>
+                                <button type="button" class="btn btn-secondary btn-sm" style="padding:2px 8px; font-size:11px;" onclick="App.applyRoleDefaultPermissions('create-user', document.getElementById('user-role').value)" data-i18n="btn_reset_role_defaults">Reset to Role Defaults</button>
+                            </div>
+                            <div id="user-perms-grid" style="display:grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap:6px;">
+                                ${this.renderPermissionsCheckboxes('create-user', this.DEFAULT_ROLE_PERMISSIONS.coordinator)}
+                            </div>
                         </div>
 
                         <div style="display:flex; gap:12px;">
@@ -1481,7 +1531,7 @@ const App = {
 
             <!-- Edit User Modal -->
             <div class="modal-backdrop" id="edit-user-modal">
-                <div class="glass-panel modal-content">
+                <div class="glass-panel modal-content" style="max-height:90vh; overflow-y:auto;">
                     <div class="modal-header">
                         <h3>Edit User Account</h3>
                         <button class="modal-close" onclick="document.getElementById('edit-user-modal').style.display='none'">&times;</button>
@@ -1512,12 +1562,19 @@ const App = {
                         </div>
                         <div class="form-group">
                             <label data-i18n="type">User Role</label>
-                            <select id="edit-user-role" class="form-control" required>
+                            <select id="edit-user-role" class="form-control" required onchange="App.applyRoleDefaultPermissions('edit-user', this.value)">
                                 <option value="coordinator" data-i18n="coordinator">Sanitation Coordinator</option>
                                 <option value="supervisor" data-i18n="supervisor">Sanitation Supervisor</option>
                                 <option value="worker" data-i18n="worker">Sanitation Worker</option>
                                 <option value="validator" data-i18n="validator">Maintenance Representative</option>
                             </select>
+                        </div>
+                        <div class="form-group">
+                            <div class="flex-between" style="margin-bottom:6px;">
+                                <label data-i18n="screen_permissions_label" style="margin:0;">Allowed Screens (Custom Access)</label>
+                                <button type="button" class="btn btn-secondary btn-sm" style="padding:2px 8px; font-size:11px;" onclick="App.applyRoleDefaultPermissions('edit-user', document.getElementById('edit-user-role').value)" data-i18n="btn_reset_role_defaults">Reset to Role Defaults</button>
+                            </div>
+                            <div id="edit-user-perms-grid" style="display:grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap:6px;"></div>
                         </div>
 
                         <div class="form-group">
@@ -1763,9 +1820,10 @@ const App = {
         const email = document.getElementById('user-email').value.trim();
         const password = document.getElementById('user-password').value;
         const role = document.getElementById('user-role').value;
+        const permissions = this.readPermissionsCheckboxes('create-user');
 
         try {
-            await API.createUser({ name, username, phone, email, password, role });
+            await API.createUser({ name, username, phone, email, password, role, permissions });
             this.showToast("User account created successfully");
             this.renderUsersView();
         } catch (err) {
@@ -1786,6 +1844,14 @@ const App = {
         document.getElementById('edit-user-password').value = '';
         document.getElementById('edit-user-role').value = user.role;
 
+        const permsGrid = document.getElementById('edit-user-perms-grid');
+        if (permsGrid) {
+            const effective = Array.isArray(user.permissions)
+                ? user.permissions
+                : (this.DEFAULT_ROLE_PERMISSIONS[user.role] || ['tasks']);
+            permsGrid.innerHTML = this.renderPermissionsCheckboxes('edit-user', effective);
+        }
+
         document.getElementById('edit-user-photo-data').value = '';
         document.getElementById('edit-user-avatar-container').innerHTML = this.renderAvatar(user, 'avatar-lg');
 
@@ -1802,6 +1868,7 @@ const App = {
         const email = document.getElementById('edit-user-email')?.value.trim() || '';
         const password = document.getElementById('edit-user-password').value;
         const role = document.getElementById('edit-user-role').value;
+        const permissions = this.readPermissionsCheckboxes('edit-user');
         const profile_image = document.getElementById('edit-user-photo-data').value;
 
         if (!username) {
@@ -1809,7 +1876,7 @@ const App = {
             return;
         }
 
-        const payload = { name, username, phone, email, role };
+        const payload = { name, username, phone, email, role, permissions };
         if (password) {
             payload.password = password;
         }
@@ -4158,10 +4225,41 @@ const App = {
         i18n.translateDOM();
     },
 
-    // --- 9. Dedicated WhatsApp (WAHA) View (Coordinator Only) ---
+    // --- 9. Dedicated WhatsApp (WAHA) View (Admin Password Protected) ---
     async renderWahaView() {
         const container = document.getElementById('view-content');
+        try {
+            const lock = await API.getWahaLockStatus();
+            if (!lock || !lock.unlocked) {
+                container.innerHTML = `
+                    <div class="glass-panel" style="max-width:440px; margin:40px auto; padding:28px;">
+                        <div style="display:flex; align-items:center; gap:10px; margin-bottom:10px;">
+                            ${Icons.audit(20)}
+                            <h3 data-i18n="waha_lock_title" style="margin:0;">Admin Password Required</h3>
+                        </div>
+                        <p data-i18n="waha_lock_desc" style="color:var(--text-secondary); font-size:13px; margin-bottom:18px;">Enter the Admin (Coordinator) password to unlock WhatsApp (WAHA) parameters and prevent accidental changes.</p>
+                        <form onsubmit="App.handleUnlockWaha(event)">
+                            <div class="form-group">
+                                <label data-i18n="admin_password_label">Admin Password</label>
+                                <input type="password" id="waha-unlock-password" class="form-control" required autofocus placeholder="••••••••">
+                            </div>
+                            <button type="submit" class="btn btn-primary" style="width:100%;" data-i18n="waha_lock_btn_unlock">Unlock WAHA Settings</button>
+                        </form>
+                    </div>
+                `;
+                i18n.translateDOM();
+                return;
+            }
+        } catch (err) {
+            container.innerHTML = `<div class="glass-panel"><p class="text-danger">${this.escapeHTML(err.message)}</p></div>`;
+            return;
+        }
+
         container.innerHTML = `
+            <div class="flex-between" style="margin-bottom:16px;">
+                <span style="font-size:12px; color:var(--text-secondary);">WAHA parameters unlocked for this session (auto-locks in 15 min)</span>
+                <button type="button" class="btn btn-secondary btn-sm" onclick="App.handleLockWaha()" data-i18n="waha_lock_btn_lock">Lock Settings</button>
+            </div>
             <div class="grid-2">
                 <!-- Gateway & Event Configuration -->
                 <div class="glass-panel">
@@ -4403,6 +4501,29 @@ const App = {
             `).join('');
         } catch (err) {
             tbody.innerHTML = `<tr><td colspan="3" class="text-danger">${this.escapeHTML(err.message)}</td></tr>`;
+        }
+    },
+
+    async handleUnlockWaha(e) {
+        e.preventDefault();
+        const pwd = document.getElementById('waha-unlock-password')?.value || '';
+        if (!pwd) return;
+        try {
+            const res = await API.unlockWaha(pwd);
+            this.showToast(res.message || 'WAHA settings unlocked', 'success');
+            await this.renderWahaView();
+        } catch (err) {
+            this.showToast(err.message, 'error');
+        }
+    },
+
+    async handleLockWaha() {
+        try {
+            await API.lockWaha();
+            this.showToast('WAHA settings locked', 'info');
+            await this.renderWahaView();
+        } catch (err) {
+            this.showToast(err.message, 'error');
         }
     },
 

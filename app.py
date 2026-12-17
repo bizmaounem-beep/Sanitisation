@@ -137,6 +137,7 @@ def init_db():
                 'users': [
                     ('phone', 'TEXT'),
                     ('email', 'TEXT'),
+                    ('permissions', 'TEXT'),
                     ('profile_image', 'TEXT'),
                     ('reset_code', 'TEXT'),
                     ('reset_code_expires', 'DATETIME'),
@@ -255,13 +256,49 @@ def get_current_user():
     return None
 
 
-def login_required(roles=None):
+ALL_SCREEN_PERMISSIONS = [
+    'dashboard', 'tasks', 'inventory', 'protocols',
+    'facility', 'users', 'audit', 'reports', 'waha'
+]
+
+DEFAULT_ROLE_PERMISSIONS = {
+    'coordinator': list(ALL_SCREEN_PERMISSIONS),
+    'supervisor': ['dashboard', 'tasks', 'inventory', 'protocols', 'facility', 'reports'],
+    'worker': ['dashboard', 'tasks'],
+    'validator': ['dashboard', 'tasks'],
+}
+
+
+def _parse_user_permissions(raw):
+    """Parse JSON list of allowed screen keys from DB, or return None for role defaults."""
+    if not raw:
+        return None
+    if isinstance(raw, list):
+        valid = [p for p in raw if p in ALL_SCREEN_PERMISSIONS]
+        return valid
+    try:
+        parsed = json.loads(raw)
+        if isinstance(parsed, list):
+            return [p for p in parsed if p in ALL_SCREEN_PERMISSIONS]
+    except Exception:
+        pass
+    return None
+
+
+def login_required(roles=None, permission=None):
     def decorator(f):
         @wraps(f)
         def decorated_function(*args, **kwargs):
             user = get_current_user()
             if not user:
                 return jsonify({'message': 'Unauthorized. Please log in.'}), 401
+            if user['role'] == 'coordinator':
+                return f(*args, **kwargs)
+            custom_perms = user.get('permissions')
+            if permission and isinstance(custom_perms, list):
+                if permission in custom_perms:
+                    return f(*args, **kwargs)
+                return jsonify({'message': 'Forbidden. Screen access not permitted.'}), 403
             if roles and user['role'] not in roles:
                 return jsonify({'message': 'Forbidden. Insufficient permissions.'}), 403
             return f(*args, **kwargs)
@@ -413,6 +450,7 @@ def auth_login():
             'language': user['language'],
             'phone': user['phone'],
             'email': user['email'],
+            'permissions': _parse_user_permissions(user['permissions']),
             'profile_image': user['profile_image']
         }
         sess = make_session(user_data)
@@ -728,8 +766,13 @@ def users_list_create():
     current_user = get_current_user()
     
     if request.method == 'GET':
-        rows = db.execute("SELECT id, username, name, role, phone, email, is_approved, is_active, profile_image, reset_requested, created_at FROM users").fetchall()
-        return jsonify([dict(r) for r in rows])
+        rows = db.execute("SELECT id, username, name, role, phone, email, permissions, is_approved, is_active, profile_image, reset_requested, created_at FROM users").fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            d['permissions'] = _parse_user_permissions(d.get('permissions'))
+            out.append(d)
+        return jsonify(out)
         
     # POST (Coordinator only)
     if current_user['role'] != 'coordinator':
@@ -741,6 +784,8 @@ def users_list_create():
     role = data.get('role')
     phone = (data.get('phone') or '').strip() or None
     email = (data.get('email') or '').strip() or None
+    perms_list = _parse_user_permissions(data.get('permissions')) if 'permissions' in data else None
+    perms_json = json.dumps(perms_list) if perms_list is not None else None
     
     if not username or not password or not name or not role:
         return jsonify({'message': 'Missing required user fields'}), 400
@@ -751,8 +796,8 @@ def users_list_create():
         
     hashed_pwd = generate_password_hash(password)
     db.execute(
-        "INSERT INTO users (username, password, name, role, phone, email, is_approved) VALUES (?, ?, ?, ?, ?, ?, 1)",
-        (username, hashed_pwd, name, role, phone, email)
+        "INSERT INTO users (username, password, name, role, phone, email, permissions, is_approved) VALUES (?, ?, ?, ?, ?, ?, ?, 1)",
+        (username, hashed_pwd, name, role, phone, email, perms_json)
     )
     log_audit(current_user['id'], current_user['username'], current_user['role'], 'CREATE_USER', f"Created user {username} ({role})")
     db.commit()
@@ -777,6 +822,14 @@ def users_update_delete(user_id):
         password = data.get('password')
         phone = (data.get('phone').strip() or None) if 'phone' in data and data.get('phone') is not None else user['phone']
         email = (data.get('email').strip() or None) if 'email' in data and data.get('email') is not None else user['email']
+        if 'permissions' in data:
+            if data['permissions'] is None:
+                perms_json = None
+            else:
+                parsed_p = _parse_user_permissions(data['permissions'])
+                perms_json = json.dumps(parsed_p) if parsed_p is not None else None
+        else:
+            perms_json = user['permissions']
         profile_image_b64 = data.get('profile_image')
         
         updated_username = username.strip() if username else user['username']
@@ -795,11 +848,11 @@ def users_update_delete(user_id):
             
         if password:
             hashed_pwd = generate_password_hash(password)
-            db.execute("UPDATE users SET username=?, name=?, role=?, phone=?, email=?, is_active=?, password=?, profile_image=? WHERE id=?", 
-                       (updated_username, name, role, phone, email, is_active, hashed_pwd, profile_image_fn, user_id))
+            db.execute("UPDATE users SET username=?, name=?, role=?, phone=?, email=?, permissions=?, is_active=?, password=?, profile_image=? WHERE id=?", 
+                       (updated_username, name, role, phone, email, perms_json, is_active, hashed_pwd, profile_image_fn, user_id))
         else:
-            db.execute("UPDATE users SET username=?, name=?, role=?, phone=?, email=?, is_active=?, profile_image=? WHERE id=?", 
-                       (updated_username, name, role, phone, email, is_active, profile_image_fn, user_id))
+            db.execute("UPDATE users SET username=?, name=?, role=?, phone=?, email=?, permissions=?, is_active=?, profile_image=? WHERE id=?", 
+                       (updated_username, name, role, phone, email, perms_json, is_active, profile_image_fn, user_id))
         db.commit()
         
         # Update active sessions if any exist for the modified user
@@ -813,6 +866,7 @@ def users_update_delete(user_id):
                 'language': fresh_user['language'],
                 'phone': fresh_user['phone'],
                 'email': fresh_user['email'],
+                'permissions': _parse_user_permissions(fresh_user['permissions']),
                 'profile_image': fresh_user['profile_image']
             }
             for token, session in ACTIVE_SESSIONS.items():
@@ -933,6 +987,7 @@ def update_profile():
         'language': user['language'],
         'phone': updated_phone,
         'email': updated_email,
+        'permissions': _parse_user_permissions(db_user['permissions']),
         'profile_image': updated_profile_image
     }
     
@@ -1035,7 +1090,7 @@ def facility_update_delete(node_id):
 
 # --- Sanitation Protocol Management API ---
 @app.route('/api/protocols', methods=['GET', 'POST'])
-@login_required(['coordinator', 'supervisor'])
+@login_required(['coordinator', 'supervisor'], permission='protocols')
 def protocols_list_create():
     db = get_db()
     current_user = get_current_user()
@@ -1151,7 +1206,7 @@ def protocols_update_delete(protocol_id):
 
 # --- Inventory Management API ---
 @app.route('/api/inventory', methods=['GET', 'POST'])
-@login_required(['coordinator', 'supervisor', 'worker'])
+@login_required(['coordinator', 'supervisor', 'worker'], permission='inventory')
 def inventory_list_create():
     db = get_db()
     current_user = get_current_user()
@@ -1736,7 +1791,7 @@ def task_validate(task_id):
 
 # --- Reports & Analytics API ---
 @app.route('/api/reports', methods=['GET'])
-@login_required(['coordinator', 'supervisor'])
+@login_required(['coordinator', 'supervisor'], permission='reports')
 def reports_data():
     db = get_db()
     start_date = request.args.get('start_date')
@@ -1745,7 +1800,7 @@ def reports_data():
 
 # --- Audit API ---
 @app.route('/api/audit', methods=['GET'])
-@login_required(['coordinator'])
+@login_required(['coordinator'], permission='audit')
 def audit_logs():
     db = get_db()
     start_date = request.args.get('start_date')
@@ -2002,8 +2057,59 @@ def _serialize_waha_settings(s: dict) -> dict:
     }
 
 
+@app.route('/api/settings/waha/lock_status', methods=['GET'])
+@login_required(['coordinator'], permission='waha')
+def waha_lock_status_api():
+    token = request.headers.get('Authorization', '').replace('Bearer ', '').strip()
+    sess = ACTIVE_SESSIONS.get(token)
+    until = sess.get('waha_unlocked_until') if sess else None
+    now = datetime.datetime.now()
+    unlocked = bool(until and now < until)
+    remaining = int((until - now).total_seconds()) if unlocked else 0
+    return jsonify({'unlocked': unlocked, 'seconds_remaining': remaining})
+
+
+@app.route('/api/settings/waha/unlock', methods=['POST'])
+@login_required(['coordinator'], permission='waha')
+@limiter.limit('5 per 15 minutes')
+def waha_unlock_api():
+    """Verify an Admin (Coordinator) password before allowing access to WAHA parameters."""
+    data = request.json or {}
+    password = data.get('password') or ''
+    if not password:
+        return jsonify({'message': 'Admin password is required'}), 400
+
+    db = get_db()
+    current_user = get_current_user()
+    # Accept the current coordinator's password, or any active coordinator's password if a delegated user was granted waha access
+    coords = db.execute("SELECT id, username, password FROM users WHERE role = 'coordinator' AND is_active = 1").fetchall()
+    matched = any(check_password_hash(c['password'], password) for c in coords)
+    if not matched:
+        log_audit(current_user['id'], current_user['username'], current_user['role'], 'WAHA_UNLOCK_FAILED', 'Incorrect admin password for WAHA settings')
+        db.commit()
+        return jsonify({'message': 'Incorrect Admin password'}), 403
+
+    token = request.headers.get('Authorization', '').replace('Bearer ', '').strip()
+    sess = ACTIVE_SESSIONS.get(token)
+    if sess is not None:
+        sess['waha_unlocked_until'] = datetime.datetime.now() + datetime.timedelta(minutes=15)
+    log_audit(current_user['id'], current_user['username'], current_user['role'], 'WAHA_UNLOCKED', 'Unlocked WAHA parameters with admin password (15 min)')
+    db.commit()
+    return jsonify({'unlocked': True, 'seconds_remaining': 900, 'message': 'WAHA settings unlocked for 15 minutes'})
+
+
+@app.route('/api/settings/waha/lock', methods=['POST'])
+@login_required(['coordinator'], permission='waha')
+def waha_lock_api():
+    token = request.headers.get('Authorization', '').replace('Bearer ', '').strip()
+    sess = ACTIVE_SESSIONS.get(token)
+    if sess is not None:
+        sess.pop('waha_unlocked_until', None)
+    return jsonify({'unlocked': False, 'message': 'WAHA settings locked'})
+
+
 @app.route('/api/settings/waha', methods=['GET', 'PUT'])
-@login_required(['coordinator'])
+@login_required(['coordinator'], permission='waha')
 def waha_settings_api():
     db = get_db()
     current_user = get_current_user()
@@ -2047,7 +2153,7 @@ def waha_settings_api():
 
 
 @app.route('/api/settings/waha/logs', methods=['GET'])
-@login_required(['coordinator'])
+@login_required(['coordinator'], permission='waha')
 def waha_delivery_logs_api():
     db = get_db()
     rows = db.execute(
@@ -2059,7 +2165,7 @@ def waha_delivery_logs_api():
 
 
 @app.route('/api/settings/waha/status', methods=['GET'])
-@login_required(['coordinator'])
+@login_required(['coordinator'], permission='waha')
 def waha_status_api():
     db = get_db()
     settings = load_waha_settings(db)
@@ -2067,7 +2173,7 @@ def waha_status_api():
 
 
 @app.route('/api/settings/waha/session/start', methods=['POST'])
-@login_required(['coordinator'])
+@login_required(['coordinator'], permission='waha')
 def waha_start_session_api():
     db = get_db()
     settings = load_waha_settings(db)
@@ -2076,7 +2182,7 @@ def waha_start_session_api():
 
 
 @app.route('/api/settings/waha/qr', methods=['GET'])
-@login_required(['coordinator'])
+@login_required(['coordinator'], permission='waha')
 def waha_qr_api():
     db = get_db()
     settings = load_waha_settings(db)
@@ -2085,7 +2191,7 @@ def waha_qr_api():
 
 
 @app.route('/api/settings/waha/groups', methods=['GET'])
-@login_required(['coordinator'])
+@login_required(['coordinator'], permission='waha')
 def waha_groups_api():
     db = get_db()
     settings = load_waha_settings(db)
@@ -2094,7 +2200,7 @@ def waha_groups_api():
 
 
 @app.route('/api/settings/waha/test', methods=['POST'])
-@login_required(['coordinator'])
+@login_required(['coordinator'], permission='waha')
 def waha_test_message_api():
     db = get_db()
     current_user = get_current_user()

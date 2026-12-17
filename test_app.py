@@ -1143,5 +1143,45 @@ class SanitationSystemTestCase(unittest.TestCase):
         r_login = self.client.post('/api/auth/login', json={'username': 'Admin', 'password': 'NewStrongPassword2026!'})
         self.assertEqual(r_login.status_code, 200)
 
+    def test_waha_admin_password_lock_and_custom_screen_permissions(self):
+        """WAHA requires Admin password unlock, and Admin can grant/revoke custom screen permissions for any user."""
+        admin_tok = json.loads(self.client.post('/api/auth/login', json={'username': 'Admin', 'password': 'Admin2026'}).data)['token']
+        worker_tok = json.loads(self.client.post('/api/auth/login', json={'username': 'worker1', 'password': 'password'}).data)['token']
+
+        # 1. WAHA starts locked
+        r_status = self.client.get('/api/settings/waha/lock_status', headers={'Authorization': f'Bearer {admin_tok}'})
+        self.assertEqual(r_status.status_code, 200)
+        self.assertFalse(json.loads(r_status.data)['unlocked'])
+
+        # Wrong password rejected (403)
+        r_bad = self.client.post('/api/settings/waha/unlock', headers={'Authorization': f'Bearer {admin_tok}'}, json={'password': 'wrong'})
+        self.assertEqual(r_bad.status_code, 403)
+
+        # Correct Admin password unlocks WAHA
+        r_ok = self.client.post('/api/settings/waha/unlock', headers={'Authorization': f'Bearer {admin_tok}'}, json={'password': 'Admin2026'})
+        self.assertEqual(r_ok.status_code, 200)
+        self.assertTrue(json.loads(r_ok.data)['unlocked'])
+
+        r_status2 = self.client.get('/api/settings/waha/lock_status', headers={'Authorization': f'Bearer {admin_tok}'})
+        self.assertTrue(json.loads(r_status2.data)['unlocked'])
+
+        # Lock again
+        self.client.post('/api/settings/waha/lock', headers={'Authorization': f'Bearer {admin_tok}'})
+        r_status3 = self.client.get('/api/settings/waha/lock_status', headers={'Authorization': f'Bearer {admin_tok}'})
+        self.assertFalse(json.loads(r_status3.data)['unlocked'])
+
+        # 2. Custom screen permissions: worker1 normally cannot access /api/reports (403)
+        self.assertEqual(self.client.get('/api/reports', headers={'Authorization': f'Bearer {worker_tok}'}).status_code, 403)
+
+        # Admin grants worker1 (id=3) permission to 'tasks' and 'reports'
+        r_upd = self.client.put('/api/users/3', headers={'Authorization': f'Bearer {admin_tok}'}, json={
+            'permissions': ['tasks', 'reports']
+        })
+        self.assertEqual(r_upd.status_code, 200)
+
+        # Active worker1 session is immediately updated and can access /api/reports (200), but NOT /api/audit (403)
+        self.assertEqual(self.client.get('/api/reports', headers={'Authorization': f'Bearer {worker_tok}'}).status_code, 200)
+        self.assertEqual(self.client.get('/api/audit', headers={'Authorization': f'Bearer {worker_tok}'}).status_code, 403)
+
 if __name__ == '__main__':
     unittest.main()

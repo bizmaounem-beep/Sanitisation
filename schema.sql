@@ -13,6 +13,7 @@ CREATE TABLE IF NOT EXISTS users (
     language TEXT DEFAULT 'en',
     phone TEXT,
     email TEXT,
+    permissions TEXT,
     profile_image TEXT,
     reset_code TEXT,
     reset_code_expires DATETIME,

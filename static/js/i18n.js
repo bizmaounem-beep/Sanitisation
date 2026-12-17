@@ -297,7 +297,15 @@ const i18n = {
             coord_recovery_email: "Gmail only",
             coord_recovery_whatsapp: "WhatsApp only",
             btn_send_otp: "Send 6-Digit Code",
-            otp_code_label: "6-Digit Verification Code"
+            otp_code_label: "6-Digit Verification Code",
+            waha_lock_title: "Admin Password Required",
+            waha_lock_desc: "Enter the Admin (Coordinator) password to unlock WhatsApp (WAHA) parameters and prevent accidental changes.",
+            admin_password_label: "Admin Password",
+            waha_lock_btn_unlock: "Unlock WAHA Settings",
+            waha_lock_btn_lock: "Lock Settings",
+            screen_permissions_label: "Allowed Screens (Custom Access)",
+            screen_permissions_desc: "Choose which screens this user is allowed to open.",
+            btn_reset_role_defaults: "Reset to Role Defaults"
         },
         fr: {
             app_title: "Système de Gestion de l'Assainissement",
@@ -581,7 +589,15 @@ const i18n = {
             coord_recovery_email: "Gmail uniquement",
             coord_recovery_whatsapp: "WhatsApp uniquement",
             btn_send_otp: "Envoyer le code à 6 chiffres",
-            otp_code_label: "Code de vérification à 6 chiffres"
+            otp_code_label: "Code de vérification à 6 chiffres",
+            waha_lock_title: "Mot de passe administrateur requis",
+            waha_lock_desc: "Saisissez le mot de passe du Coordinateur (Admin) pour déverrouiller les paramètres WhatsApp (WAHA) et éviter toute erreur.",
+            admin_password_label: "Mot de passe administrateur",
+            waha_lock_btn_unlock: "Déverrouiller WAHA",
+            waha_lock_btn_lock: "Verrouiller",
+            screen_permissions_label: "Écrans autorisés (Accès personnalisé)",
+            screen_permissions_desc: "Choisissez les écrans que cet utilisateur peut ouvrir.",
+            btn_reset_role_defaults: "Réinitialiser selon le rôle"
         },
         ar: {
             app_title: "نظام إدارة عمليات التعقيم والنظافة",
@@ -865,7 +881,15 @@ const i18n = {
             coord_recovery_email: "Gmail فقط",
             coord_recovery_whatsapp: "واتساب فقط",
             btn_send_otp: "إرسال رمز من 6 أرقام",
-            otp_code_label: "رمز التحقق المكون من 6 أرقام"
+            otp_code_label: "رمز التحقق المكون من 6 أرقام",
+            waha_lock_title: "مطلوب كلمة مرور المسؤول",
+            waha_lock_desc: "أدخل كلمة مرور منسق النظام (المسؤول) لفتح إعدادات واتساب (WAHA) ومنع التعديلات غير المقصودة.",
+            admin_password_label: "كلمة مرور المسؤول",
+            waha_lock_btn_unlock: "فتح إعدادات WAHA",
+            waha_lock_btn_lock: "قفل الإعدادات",
+            screen_permissions_label: "الشاشات المسموح بها (صلاحيات مخصصة)",
+            screen_permissions_desc: "اختر الشاشات التي يُسمح لهذا المستخدم بالدخول إليها.",
+            btn_reset_role_defaults: "الافتراضي حسب الدور"
         }
     },
     
