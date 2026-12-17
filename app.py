@@ -1,9 +1,9 @@
 import os
 import sys
+import math
 import sqlite3
 import json
 import datetime
-import shutil
 import threading
 import time
 import logging
@@ -21,6 +21,7 @@ from utils.report_service import (
     compute_report_metrics,
     style_excel_table,
     autofit_columns,
+    sanitize_excel_row,
     send_workbook,
     HEADER_FILL,
     HEADER_FONT,
@@ -31,6 +32,8 @@ from utils.report_service import (
 from utils.waha_service import (
     load_waha_settings,
     save_waha_settings,
+    validate_waha_url,
+    validate_waha_session,
     check_waha_status,
     start_waha_session,
     get_waha_qr,
@@ -55,7 +58,16 @@ configure_logging()
 logger = logging.getLogger(__name__)
 
 app = Flask(__name__)
-DATABASE = 'database.db'
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DATABASE = os.path.join(BASE_DIR, 'database.db')
+app.config['MAX_CONTENT_LENGTH'] = 16 * 1024 * 1024  # 16 MB max request payload
+
+VALID_ROLES = ('coordinator', 'supervisor', 'worker', 'validator')
+SELF_REGISTER_ROLES = ('supervisor', 'worker', 'validator')
+VALID_TASK_STATUSES = ('assigned', 'accepted', 'in_progress', 'pending_validation', 'completed', 'rejected')
+VALID_FACILITY_TYPES = ('facility', 'station', 'area', 'machine', 'line')
+VALID_FACILITY_STATUSES = ('active', 'maintenance', 'inactive')
+VALID_INVENTORY_CATEGORIES = ('chemical', 'consumable', 'equipment')
 
 # --- Rate Limiter (in-memory, suitable for factory intranet) ---
 limiter = Limiter(
@@ -69,6 +81,48 @@ limiter = Limiter(
 # Active user sessions store (token -> session dict)
 # In-memory cache; sessions are also persisted in the DB to survive restarts.
 ACTIVE_SESSIONS = {}
+SESSIONS_LOCK = threading.RLock()
+
+
+def _get_json_body() -> dict:
+    """Safely parse JSON request body as a dict."""
+    body = request.get_json(silent=True)
+    return body if isinstance(body, dict) else {}
+
+
+def _clean_str(val) -> str:
+    """Return stripped string if val is a str, else empty string."""
+    return val.strip() if isinstance(val, str) else ''
+
+
+def _parse_finite_float(val):
+    """Parse a finite float (rejecting bool, None, NaN, Inf); returns None if invalid."""
+    if isinstance(val, bool) or val is None:
+        return None
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(num):
+        return None
+    return num
+
+
+def _parse_limit(raw, default=500, max_val=2000) -> int:
+    """Safely parse a query limit parameter clamped to [1, max_val]."""
+    try:
+        val = int(raw) if raw is not None else default
+    except (TypeError, ValueError):
+        return default
+    return max(1, min(val, max_val))
+
+
+def _get_bearer_token() -> str | None:
+    auth_header = request.headers.get('Authorization', '')
+    if auth_header and auth_header.startswith('Bearer '):
+        tok = auth_header.split(' ', 1)[1].strip()
+        return tok or None
+    return None
 
 # --- Security Headers ---
 @app.after_request
@@ -95,10 +149,12 @@ os.makedirs('logs', exist_ok=True)
 def get_db():
     db = getattr(g, '_database', None)
     if db is None:
-        db = g._database = sqlite3.connect(DATABASE)
+        db = g._database = sqlite3.connect(DATABASE, timeout=15.0)
         db.row_factory = sqlite3.Row
-        # Enable Foreign Keys
+        # Enable Foreign Keys, WAL mode, and busy timeout for concurrent access
         db.execute("PRAGMA foreign_keys = ON;")
+        db.execute("PRAGMA journal_mode = WAL;")
+        db.execute("PRAGMA busy_timeout = 15000;")
     return db
 
 @app.teardown_appcontext
@@ -169,24 +225,23 @@ def init_db():
                             logger.error('Migration error (%s.%s): %s', table, col_name, e)
 
         # --- Persist-sessions migration: create sessions table if missing ---
-        with app.app_context():
-            db = get_db()
-            db.execute("""
-                CREATE TABLE IF NOT EXISTS sessions (
-                    token TEXT PRIMARY KEY,
-                    user_json TEXT NOT NULL,
-                    last_activity TEXT NOT NULL,
-                    created_at TEXT NOT NULL
-                )
-            """)
-            db.execute("""
-                CREATE TABLE IF NOT EXISTS app_settings (
-                    key TEXT PRIMARY KEY,
-                    value TEXT NOT NULL
-                )
-            """)
-            db.commit()
-            rows = db.execute("SELECT * FROM sessions").fetchall()
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS sessions (
+                token TEXT PRIMARY KEY,
+                user_json TEXT NOT NULL,
+                last_activity TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+        """)
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS app_settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            )
+        """)
+        db.commit()
+        rows = db.execute("SELECT * FROM sessions").fetchall()
+        with SESSIONS_LOCK:
             for row in rows:
                 try:
                     sess = parse_session_row(row)
@@ -194,27 +249,31 @@ def init_db():
                         ACTIVE_SESSIONS[row['token']] = sess
                 except Exception:
                     pass
-            now = datetime.datetime.now()
-            inactivity_cutoff = (now - datetime.timedelta(minutes=15)).strftime('%Y-%m-%d %H:%M:%S')
-            created_cutoff = (now - datetime.timedelta(hours=8)).strftime('%Y-%m-%d %H:%M:%S')
-            db.execute(
-                "DELETE FROM sessions WHERE last_activity < ? OR created_at < ?",
-                (inactivity_cutoff, created_cutoff)
-            )
-            db.commit()
-            logger.info('Sessions restored: %d active session(s)', len(ACTIVE_SESSIONS))
+        now = datetime.datetime.now()
+        inactivity_cutoff = (now - datetime.timedelta(minutes=15)).strftime('%Y-%m-%d %H:%M:%S')
+        created_cutoff = (now - datetime.timedelta(hours=8)).strftime('%Y-%m-%d %H:%M:%S')
+        db.execute(
+            "DELETE FROM sessions WHERE last_activity < ? OR created_at < ?",
+            (inactivity_cutoff, created_cutoff)
+        )
+        db.commit()
+        logger.info('Sessions restored: %d active session(s)', len(ACTIVE_SESSIONS))
 
 # --- Authentication Helpers ---
 def get_current_user():
-    auth_header = request.headers.get('Authorization', None)
-    token = None
-    if auth_header and auth_header.startswith('Bearer '):
-        token = auth_header.split(' ', 1)[1]
+    if hasattr(g, '_current_user_resolved'):
+        return g._current_user
 
+    token = _get_bearer_token()
     if not token:
+        g._current_user_resolved = True
+        g._current_user = None
         return None
 
-    if token not in ACTIVE_SESSIONS:
+    with SESSIONS_LOCK:
+        session = ACTIVE_SESSIONS.get(token)
+
+    if session is None:
         # Try to restore session from DB
         try:
             db = get_db()
@@ -222,26 +281,48 @@ def get_current_user():
             if row:
                 sess = parse_session_row(row)
                 if not is_session_expired(sess):
-                    ACTIVE_SESSIONS[token] = sess
+                    with SESSIONS_LOCK:
+                        ACTIVE_SESSIONS[token] = sess
+                    session = sess
         except Exception as e:
             logger.error('Error restoring session from DB: %s', str(e))
 
-    if token in ACTIVE_SESSIONS:
-        session = ACTIVE_SESSIONS[token]
+    if session is not None:
         # Check both inactivity timeout (15 min) and absolute max-age (8 hours)
         if is_session_expired(session):
             logger.info('Session expired for token (inactivity or shift end), removing.')
-            del ACTIVE_SESSIONS[token]
-            # Remove from persistent DB
+            with SESSIONS_LOCK:
+                ACTIVE_SESSIONS.pop(token, None)
             try:
                 db = get_db()
                 db.execute("DELETE FROM sessions WHERE token = ?", (token,))
                 db.commit()
             except Exception:
                 pass
+            g._current_user_resolved = True
+            g._current_user = None
             return None
+
+        # Verify user is still active and approved in DB
+        try:
+            db = get_db()
+            uid = session['user']['id']
+            urow = db.execute("SELECT is_active, is_approved FROM users WHERE id = ?", (uid,)).fetchone()
+            if not urow or not urow['is_active'] or not urow['is_approved']:
+                logger.info('Revoking session for deactivated/unapproved user id=%s', uid)
+                with SESSIONS_LOCK:
+                    ACTIVE_SESSIONS.pop(token, None)
+                db.execute("DELETE FROM sessions WHERE token = ?", (token,))
+                db.commit()
+                g._current_user_resolved = True
+                g._current_user = None
+                return None
+        except Exception as e:
+            logger.error('Error verifying active user for session: %s', str(e))
+
         now = datetime.datetime.now()
-        session['last_activity'] = now
+        with SESSIONS_LOCK:
+            session['last_activity'] = now
         # Persist updated last_activity to DB so it survives restarts
         try:
             db = get_db()
@@ -252,7 +333,12 @@ def get_current_user():
             db.commit()
         except Exception:
             pass
+        g._current_user_resolved = True
+        g._current_user = session['user']
         return session['user']
+
+    g._current_user_resolved = True
+    g._current_user = None
     return None
 
 
@@ -318,7 +404,8 @@ def log_audit(user_id, username, role, action, details=None):
             logger.error('Audit Log Error (in request context): %s', str(e))
     else:
         try:
-            db = sqlite3.connect(DATABASE)
+            db = sqlite3.connect(DATABASE, timeout=15.0)
+            db.execute("PRAGMA busy_timeout = 15000;")
             db.execute(
                 "INSERT INTO audit_logs (user_id, username, role, action, details) VALUES (?, ?, ?, ?, ?)",
                 (user_id, username, role, action, details)
@@ -330,11 +417,18 @@ def log_audit(user_id, username, role, action, details=None):
 
 # --- Automatic Backup System ---
 def backup_db():
-    """Performs SQLite database backup, keeping only the last 10 backups."""
+    """Performs an online SQLite database backup using sqlite3.Connection.backup(), keeping only the last 10 backups."""
     try:
+        os.makedirs('backups', exist_ok=True)
         timestamp = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
-        backup_file = f"backups/database_{timestamp}.db"
-        shutil.copyfile(DATABASE, backup_file)
+        backup_file = os.path.join('backups', f"database_{timestamp}.db")
+        src_conn = sqlite3.connect(DATABASE, timeout=15.0)
+        dst_conn = sqlite3.connect(backup_file)
+        try:
+            src_conn.backup(dst_conn)
+        finally:
+            dst_conn.close()
+            src_conn.close()
 
         # Remove old backups if exceeding 10
         backups = sorted([f for f in os.listdir('backups') if f.endswith('.db')])
@@ -345,13 +439,10 @@ def backup_db():
         logger.error('Backup Error: %s', str(e))
 
 def backup_scheduler():
-    """Runs in a background thread to copy the database file every 24 hours."""
+    """Runs in a background thread to back up the database every 24 hours."""
     while True:
         time.sleep(24 * 3600)  # Wait 24 hours
         backup_db()
-
-# Start background backup scheduler thread
-threading.Thread(target=backup_scheduler, daemon=True).start()
 
 # --- Page Routes ---
 @app.route('/')
@@ -374,9 +465,9 @@ def auth_login():
     - Auto-unlock when lockout timer has naturally expired
     - Resets failed_attempts to 0 on successful login
     """
-    data = request.json or {}
-    username = (data.get('username') or '').strip()
-    password = (data.get('password') or '').strip()
+    data = _get_json_body()
+    username = _clean_str(data.get('username'))
+    password = _clean_str(data.get('password'))
 
     if not username or not password:
         return jsonify({'message': 'Missing username or password.'}), 400
@@ -454,7 +545,8 @@ def auth_login():
             'profile_image': user['profile_image']
         }
         sess = make_session(user_data)
-        ACTIVE_SESSIONS[token] = sess
+        with SESSIONS_LOCK:
+            ACTIVE_SESSIONS[token] = sess
         now_str = sess['created_at'].strftime('%Y-%m-%d %H:%M:%S')
         db.execute(
             "INSERT OR REPLACE INTO sessions (token, user_json, last_activity, created_at) VALUES (?, ?, ?, ?)",
@@ -465,18 +557,23 @@ def auth_login():
         db.commit()
         return jsonify({'user': user_data, 'token': token})
 
-    # --- Step 6: Wrong password — increment failed_attempts ---
-    current_attempts = (user['failed_attempts'] or 0) + 1
+    # --- Step 6: Wrong password — atomically increment failed_attempts ---
     MAX_ATTEMPTS = 5
     LOCKOUT_MINUTES = 5
+    db.execute(
+        "UPDATE users SET failed_attempts = COALESCE(failed_attempts, 0) + 1 WHERE id = ?",
+        (user['id'],)
+    )
+    row_att = db.execute("SELECT failed_attempts FROM users WHERE id = ?", (user['id'],)).fetchone()
+    current_attempts = row_att['failed_attempts'] if row_att else 1
 
     if current_attempts >= MAX_ATTEMPTS:
         # Lock the account for 5 minutes
         locked_until_dt = now + datetime.timedelta(minutes=LOCKOUT_MINUTES)
         locked_until_str = locked_until_dt.strftime('%Y-%m-%d %H:%M:%S')
         db.execute(
-            "UPDATE users SET failed_attempts = ?, locked_until = ? WHERE id = ?",
-            (current_attempts, locked_until_str, user['id'])
+            "UPDATE users SET locked_until = ? WHERE id = ?",
+            (locked_until_str, user['id'])
         )
         db.commit()
         logger.warning('Account locked after %d failed attempts: %s', MAX_ATTEMPTS, username)
@@ -487,10 +584,6 @@ def auth_login():
         }), 403
     else:
         remaining = MAX_ATTEMPTS - current_attempts
-        db.execute(
-            "UPDATE users SET failed_attempts = ? WHERE id = ?",
-            (current_attempts, user['id'])
-        )
         db.commit()
         logger.warning('Failed login attempt %d/%d for user: %s', current_attempts, MAX_ATTEMPTS, username)
         return jsonify({
@@ -499,26 +592,46 @@ def auth_login():
         }), 401
 
 
+@app.route('/api/auth/logout', methods=['POST'])
+@login_required()
+def auth_logout():
+    """Invalidate the caller's current bearer token in memory and persistent storage."""
+    token = _get_bearer_token()
+    current_user = get_current_user()
+    if token:
+        with SESSIONS_LOCK:
+            ACTIVE_SESSIONS.pop(token, None)
+        db = get_db()
+        db.execute("DELETE FROM sessions WHERE token = ?", (token,))
+        log_audit(current_user['id'], current_user['username'], current_user['role'], 'LOGOUT', 'User signed out')
+        db.commit()
+    return jsonify({'message': 'Logged out successfully'})
+
+
 @app.route('/api/auth/register', methods=['POST'])
 @limiter.limit('10 per hour')
 def auth_register():
-    data = request.json or {}
-    username = data.get('username')
-    password = data.get('password')
-    name = data.get('name')
-    role = data.get('role')
-    
+    data = _get_json_body()
+    username = _clean_str(data.get('username'))
+    password = data.get('password') if isinstance(data.get('password'), str) else ''
+    name = _clean_str(data.get('name'))
+    role = _clean_str(data.get('role')).lower()
+
     if not username or not password or not name or not role:
         return jsonify({'message': 'Missing required registration fields'}), 400
-        
+    if role not in SELF_REGISTER_ROLES:
+        return jsonify({'message': 'Invalid role for self-registration. Allowed roles: supervisor, worker, validator.'}), 403
+    if len(password) < 8:
+        return jsonify({'message': 'Password must be at least 8 characters long'}), 400
+
     db = get_db()
-    existing = db.execute("SELECT id FROM users WHERE username = ?", (username,)).fetchone()
+    existing = db.execute("SELECT id FROM users WHERE LOWER(username) = LOWER(?)", (username,)).fetchone()
     if existing:
         return jsonify({'message': 'Username already exists'}), 400
-        
+
     is_approved = 0 if role == 'supervisor' else 1
     hashed_pwd = generate_password_hash(password)
-    
+
     cursor = db.cursor()
     cursor.execute(
         "INSERT INTO users (username, password, name, role, is_approved) VALUES (?, ?, ?, ?, ?)",
@@ -533,53 +646,93 @@ def auth_register():
 @app.route('/api/auth/request_reset', methods=['POST'])
 @limiter.limit('5 per hour')
 def auth_request_reset():
-    data = request.json or {}
-    username = data.get('username')
-    name = data.get('name')
-    
+    data = _get_json_body()
+    username = _clean_str(data.get('username'))
+    name = _clean_str(data.get('name'))
+
     if not username or not name:
         return jsonify({'message': 'Missing username or name'}), 400
-        
+
     db = get_db()
     user = db.execute(
         "SELECT * FROM users WHERE LOWER(username) = LOWER(?) AND LOWER(name) = LOWER(?) AND is_active = 1",
-        (username.strip(), name.strip())
+        (username, name)
     ).fetchone()
-    
+
     if not user:
         return jsonify({'message': 'Verification failed. Username and Full Name do not match our records.'}), 404
-        
+
     db.execute("UPDATE users SET reset_requested = 1 WHERE id = ?", (user['id'],))
     log_audit(user['id'], user['username'], user['role'], 'REQUEST_RESET', 'Requested password/PIN reset from Coordinator')
     db.commit()
     return jsonify({'message': 'Reset request submitted successfully. Contact coordinator for the reset code.'})
 
 
+def _verify_manual_reset_code(db, user, reset_code: str):
+    """Verify a coordinator-issued reset code with expiry and 5-attempt lockout.
+    Returns (ok: bool, error_response_tuple_or_None).
+    """
+    if not user['reset_code']:
+        return False, (jsonify({'message': 'Verification failed. Username, Full Name, or Reset Code do not match.'}), 404)
+
+    if user['reset_code_expires']:
+        try:
+            expires_dt = datetime.datetime.strptime(user['reset_code_expires'], '%Y-%m-%d %H:%M:%S')
+            if datetime.datetime.now() > expires_dt:
+                db.execute(
+                    "UPDATE users SET reset_code = NULL, reset_code_expires = NULL, reset_attempts = 0 WHERE id = ?",
+                    (user['id'],)
+                )
+                db.commit()
+                return False, (jsonify({'message': 'Reset code has expired.'}), 400)
+        except (ValueError, TypeError):
+            pass
+
+    stored = user['reset_code']
+    is_hashed = stored.startswith('pbkdf2:') or stored.startswith('scrypt:')
+    matched = check_password_hash(stored, reset_code) if is_hashed else (stored == reset_code)
+    if not matched:
+        db.execute("UPDATE users SET reset_attempts = COALESCE(reset_attempts, 0) + 1 WHERE id = ?", (user['id'],))
+        att_row = db.execute("SELECT reset_attempts FROM users WHERE id = ?", (user['id'],)).fetchone()
+        attempts = att_row['reset_attempts'] if att_row else 1
+        if attempts >= 5:
+            db.execute(
+                "UPDATE users SET reset_code = NULL, reset_code_expires = NULL, reset_attempts = 0 WHERE id = ?",
+                (user['id'],)
+            )
+            log_audit(user['id'], user['username'], user['role'], 'RESET_CODE_LOCKED', 'Reset code invalidated after 5 failed attempts')
+            db.commit()
+            return False, (jsonify({'message': 'Too many invalid attempts. Reset code has been invalidated.'}), 400)
+        db.commit()
+        return False, (jsonify({'message': 'Verification failed. Username, Full Name, or Reset Code do not match.'}), 404)
+
+    return True, None
+
+
 @app.route('/api/auth/recover', methods=['POST'])
 @limiter.limit('5 per 15 minutes')
 def auth_recover():
-    data = request.json or {}
-    username = data.get('username')
-    name = data.get('name')
-    reset_code = data.get('reset_code')
-    
+    data = _get_json_body()
+    username = _clean_str(data.get('username'))
+    name = _clean_str(data.get('name'))
+    reset_code = _clean_str(data.get('reset_code'))
+
     if not username or not name or not reset_code:
         return jsonify({'message': 'Missing username, name, or reset code'}), 400
-        
+
     db = get_db()
     user = db.execute(
-        "SELECT * FROM users WHERE LOWER(username) = LOWER(?) AND LOWER(name) = LOWER(?) AND reset_code = ? AND is_active = 1",
-        (username.strip(), name.strip(), reset_code.strip())
+        "SELECT * FROM users WHERE LOWER(username) = LOWER(?) AND LOWER(name) = LOWER(?) AND is_active = 1",
+        (username, name)
     ).fetchone()
-    
+
     if not user:
         return jsonify({'message': 'Verification failed. Username, Full Name, or Reset Code do not match.'}), 404
-        
-    if user['reset_code_expires']:
-        expires_dt = datetime.datetime.strptime(user['reset_code_expires'], '%Y-%m-%d %H:%M:%S')
-        if datetime.datetime.now() > expires_dt:
-            return jsonify({'message': 'Reset code has expired.'}), 400
-            
+
+    ok, err = _verify_manual_reset_code(db, user, reset_code)
+    if not ok:
+        return err
+
     return jsonify({
         'status': 'success',
         'role': user['role'],
@@ -590,48 +743,74 @@ def auth_recover():
 @app.route('/api/auth/reset_password', methods=['POST'])
 @limiter.limit('5 per 15 minutes')
 def auth_reset_password():
-    data = request.json or {}
-    username = data.get('username')
-    name = data.get('name')
-    reset_code = data.get('reset_code')
-    new_password = data.get('new_password')
-    
+    data = _get_json_body()
+    username = _clean_str(data.get('username'))
+    name = _clean_str(data.get('name'))
+    reset_code = _clean_str(data.get('reset_code'))
+    new_password = data.get('new_password') if isinstance(data.get('new_password'), str) else ''
+
     if not username or not name or not reset_code or not new_password:
         return jsonify({'message': 'Missing required fields'}), 400
-        
+    if len(new_password) < 8:
+        return jsonify({'message': 'New password must be at least 8 characters long'}), 400
+
     db = get_db()
     user = db.execute(
-        "SELECT * FROM users WHERE LOWER(username) = LOWER(?) AND LOWER(name) = LOWER(?) AND reset_code = ? AND is_active = 1",
-        (username.strip(), name.strip(), reset_code.strip())
+        "SELECT * FROM users WHERE LOWER(username) = LOWER(?) AND LOWER(name) = LOWER(?) AND is_active = 1",
+        (username, name)
     ).fetchone()
-    
+
     if not user:
         return jsonify({'message': 'Verification failed. User or reset code not found.'}), 404
-        
-    if user['reset_code_expires']:
-        expires_dt = datetime.datetime.strptime(user['reset_code_expires'], '%Y-%m-%d %H:%M:%S')
-        if datetime.datetime.now() > expires_dt:
-            return jsonify({'message': 'Reset code has expired.'}), 400
-            
+
+    ok, err = _verify_manual_reset_code(db, user, reset_code)
+    if not ok:
+        return err
+
     hashed_pwd = generate_password_hash(new_password)
-    db.execute("UPDATE users SET password = ?, reset_code = NULL, reset_code_expires = NULL, reset_attempts = 0 WHERE id = ?", 
-               (hashed_pwd, user['id']))
+    db.execute(
+        "UPDATE users SET password = ?, reset_code = NULL, reset_code_expires = NULL, "
+        "reset_requested = 0, reset_attempts = 0, failed_attempts = 0, locked_until = NULL WHERE id = ?",
+        (hashed_pwd, user['id'])
+    )
     _revoke_user_sessions(db, user['id'])
     log_audit(user['id'], user['username'], user['role'], 'RESET_PASSWORD', 'Password reset via coordinator reset code')
     db.commit()
     return jsonify({'message': 'Password reset successfully!'})
 
 
-def _revoke_user_sessions(db, user_id):
-    """Immediately revoke all in-memory and persisted sessions for a given user."""
-    tokens_to_remove = [t for t, s in list(ACTIVE_SESSIONS.items()) if s['user']['id'] == user_id]
-    for t in tokens_to_remove:
-        ACTIVE_SESSIONS.pop(t, None)
+def _revoke_user_sessions(db, user_id, keep_token=None):
+    """Immediately revoke all in-memory and persisted sessions for a given user (optionally keeping one token)."""
+    with SESSIONS_LOCK:
+        tokens_to_remove = [
+            t for t, s in list(ACTIVE_SESSIONS.items())
+            if s['user']['id'] == user_id and t != keep_token
+        ]
+        for t in tokens_to_remove:
+            ACTIVE_SESSIONS.pop(t, None)
+    rows = db.execute("SELECT token, user_json FROM sessions").fetchall()
+    for r in rows:
+        if r['token'] == keep_token:
+            continue
+        try:
+            if json.loads(r['user_json']).get('id') == user_id:
+                db.execute("DELETE FROM sessions WHERE token = ?", (r['token'],))
+        except Exception:
+            pass
+
+
+def _sync_user_sessions(db, user_id, updated_user_data):
+    """Synchronize updated user profile/role/permissions across all active in-memory and persisted sessions."""
+    serialized = json.dumps(updated_user_data)
+    with SESSIONS_LOCK:
+        for token, session in list(ACTIVE_SESSIONS.items()):
+            if session['user']['id'] == user_id:
+                session['user'] = dict(updated_user_data)
     rows = db.execute("SELECT token, user_json FROM sessions").fetchall()
     for r in rows:
         try:
             if json.loads(r['user_json']).get('id') == user_id:
-                db.execute("DELETE FROM sessions WHERE token = ?", (r['token'],))
+                db.execute("UPDATE sessions SET user_json = ? WHERE token = ?", (serialized, r['token']))
         except Exception:
             pass
 
@@ -706,10 +885,10 @@ def auth_coordinator_forgot():
 @limiter.limit('5 per 15 minutes')
 def auth_coordinator_reset():
     """Verify hashed 6-digit OTP (max 5 attempts, 10-min expiry), set strong password, and revoke all sessions."""
-    data = request.json or {}
-    identifier = (data.get('identifier') or data.get('username') or '').strip()
-    reset_code = (data.get('reset_code') or '').strip()
-    new_password = data.get('new_password') or ''
+    data = _get_json_body()
+    identifier = _clean_str(data.get('identifier') or data.get('username'))
+    reset_code = _clean_str(data.get('reset_code'))
+    new_password = data.get('new_password') if isinstance(data.get('new_password'), str) else ''
 
     if not identifier or not reset_code or not new_password:
         return jsonify({'message': 'Username/email, 6-digit code, and new password are required'}), 400
@@ -736,20 +915,21 @@ def auth_coordinator_reset():
     stored = user['reset_code']
     is_valid = check_password_hash(stored, reset_code) if (stored.startswith('pbkdf2:') or stored.startswith('scrypt:')) else False
     if not is_valid:
-        attempts = (user['reset_attempts'] or 0) + 1
+        db.execute("UPDATE users SET reset_attempts = COALESCE(reset_attempts, 0) + 1 WHERE id = ?", (user['id'],))
+        att_row = db.execute("SELECT reset_attempts FROM users WHERE id = ?", (user['id'],)).fetchone()
+        attempts = att_row['reset_attempts'] if att_row else 1
         if attempts >= 5:
             db.execute("UPDATE users SET reset_code = NULL, reset_code_expires = NULL, reset_attempts = 0 WHERE id = ?", (user['id'],))
             log_audit(user['id'], user['username'], user['role'], 'COORDINATOR_RECOVERY_LOCKED', 'OTP invalidated after 5 failed attempts')
             db.commit()
             return jsonify({'message': 'Too many invalid attempts. Recovery code has been invalidated; please request a new one.'}), 400
-        db.execute("UPDATE users SET reset_attempts = ? WHERE id = ?", (attempts, user['id']))
         db.commit()
         return jsonify({'message': f'Invalid recovery code. {5 - attempts} attempt(s) remaining.'}), 400
 
     hashed_pwd = generate_password_hash(new_password)
     db.execute(
         "UPDATE users SET password = ?, reset_code = NULL, reset_code_expires = NULL, "
-        "reset_attempts = 0, failed_attempts = 0, locked_until = NULL WHERE id = ?",
+        "reset_requested = 0, reset_attempts = 0, failed_attempts = 0, locked_until = NULL WHERE id = ?",
         (hashed_pwd, user['id'])
     )
     _revoke_user_sessions(db, user['id'])
@@ -760,40 +940,52 @@ def auth_coordinator_reset():
 
 # --- User Management API (Coordinator for writes; Supervisor can read active directory for task assignment) ---
 @app.route('/api/users', methods=['GET', 'POST'])
-@login_required(['coordinator', 'supervisor'])
+@login_required(['coordinator', 'supervisor'], permission='users')
 def users_list_create():
     db = get_db()
     current_user = get_current_user()
-    
+
     if request.method == 'GET':
-        rows = db.execute("SELECT id, username, name, role, phone, email, permissions, is_approved, is_active, profile_image, reset_requested, created_at FROM users").fetchall()
-        out = []
-        for r in rows:
-            d = dict(r)
-            d['permissions'] = _parse_user_permissions(d.get('permissions'))
-            out.append(d)
-        return jsonify(out)
-        
+        if current_user['role'] == 'coordinator':
+            rows = db.execute(
+                "SELECT id, username, name, role, phone, email, permissions, is_approved, is_active, profile_image, reset_requested, created_at FROM users"
+            ).fetchall()
+            out = []
+            for r in rows:
+                d = dict(r)
+                d['permissions'] = _parse_user_permissions(d.get('permissions'))
+                out.append(d)
+            return jsonify(out)
+        # Non-coordinator (e.g. supervisor): return only active, approved directory entries without sensitive fields
+        rows = db.execute(
+            "SELECT id, username, name, role, profile_image FROM users WHERE is_active = 1 AND is_approved = 1"
+        ).fetchall()
+        return jsonify([dict(r) for r in rows])
+
     # POST (Coordinator only)
     if current_user['role'] != 'coordinator':
         return jsonify({'message': 'Forbidden. Only coordinators can create users.'}), 403
-    data = request.json or {}
-    username = data.get('username')
-    password = data.get('password')
-    name = data.get('name')
-    role = data.get('role')
-    phone = (data.get('phone') or '').strip() or None
-    email = (data.get('email') or '').strip() or None
+    data = _get_json_body()
+    username = _clean_str(data.get('username'))
+    password = data.get('password') if isinstance(data.get('password'), str) else ''
+    name = _clean_str(data.get('name'))
+    role = _clean_str(data.get('role')).lower()
+    phone = _clean_str(data.get('phone')) or None
+    email = _clean_str(data.get('email')) or None
     perms_list = _parse_user_permissions(data.get('permissions')) if 'permissions' in data else None
     perms_json = json.dumps(perms_list) if perms_list is not None else None
-    
+
     if not username or not password or not name or not role:
         return jsonify({'message': 'Missing required user fields'}), 400
-        
-    existing = db.execute("SELECT id FROM users WHERE username = ?", (username,)).fetchone()
+    if role not in VALID_ROLES:
+        return jsonify({'message': f'Invalid role. Allowed roles: {", ".join(VALID_ROLES)}'}), 400
+    if len(password) < 8:
+        return jsonify({'message': 'Password must be at least 8 characters long'}), 400
+
+    existing = db.execute("SELECT id FROM users WHERE LOWER(username) = LOWER(?)", (username,)).fetchone()
     if existing:
         return jsonify({'message': 'Username already exists'}), 400
-        
+
     hashed_pwd = generate_password_hash(password)
     db.execute(
         "INSERT INTO users (username, password, name, role, phone, email, permissions, is_approved) VALUES (?, ?, ?, ?, ?, ?, ?, 1)",
@@ -804,24 +996,45 @@ def users_list_create():
     return jsonify({'message': 'User created successfully'})
 
 @app.route('/api/users/<int:user_id>', methods=['PUT', 'DELETE'])
-@login_required(['coordinator'])
+@login_required(['coordinator'], permission='users')
 def users_update_delete(user_id):
     db = get_db()
     current_user = get_current_user()
-    
+    if current_user['role'] != 'coordinator':
+        return jsonify({'message': 'Forbidden. Only coordinators can modify users.'}), 403
+
     user = db.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
     if not user:
         return jsonify({'message': 'User not found'}), 404
-        
+
     if request.method == 'PUT':
-        data = request.json or {}
-        name = data.get('name', user['name'])
-        username = data.get('username')
-        role = data.get('role', user['role'])
-        is_active = data.get('is_active', user['is_active'])
-        password = data.get('password')
-        phone = (data.get('phone').strip() or None) if 'phone' in data and data.get('phone') is not None else user['phone']
-        email = (data.get('email').strip() or None) if 'email' in data and data.get('email') is not None else user['email']
+        data = _get_json_body()
+        name = _clean_str(data.get('name')) if 'name' in data else user['name']
+        if not name:
+            return jsonify({'message': 'Name cannot be empty'}), 400
+        username = _clean_str(data.get('username')) if 'username' in data else None
+        role = _clean_str(data.get('role')).lower() if 'role' in data else user['role']
+        if role not in VALID_ROLES:
+            return jsonify({'message': f'Invalid role. Allowed roles: {", ".join(VALID_ROLES)}'}), 400
+        is_active = int(bool(data['is_active'])) if 'is_active' in data else user['is_active']
+        password = data.get('password') if isinstance(data.get('password'), str) and data.get('password') else None
+        if password and len(password) < 8:
+            return jsonify({'message': 'Password must be at least 8 characters long'}), 400
+
+        # Prevent self-demotion or self-deactivation
+        if user_id == current_user['id'] and (role != 'coordinator' or not is_active):
+            return jsonify({'message': 'Coordinators cannot demote or deactivate their own account'}), 400
+        # Prevent demoting/deactivating the last active coordinator
+        if user['role'] == 'coordinator' and user['is_active'] and (role != 'coordinator' or not is_active):
+            active_coords = db.execute(
+                "SELECT COUNT(*) as cnt FROM users WHERE role = 'coordinator' AND is_active = 1 AND id != ?",
+                (user_id,)
+            ).fetchone()['cnt']
+            if active_coords == 0:
+                return jsonify({'message': 'Cannot demote or deactivate the last active coordinator'}), 400
+
+        phone = (_clean_str(data.get('phone')) or None) if 'phone' in data else user['phone']
+        email = (_clean_str(data.get('email')) or None) if 'email' in data else user['email']
         if 'permissions' in data:
             if data['permissions'] is None:
                 perms_json = None
@@ -831,77 +1044,96 @@ def users_update_delete(user_id):
         else:
             perms_json = user['permissions']
         profile_image_b64 = data.get('profile_image')
-        
-        updated_username = username.strip() if username else user['username']
+
+        updated_username = username if username else user['username']
         if not updated_username:
             return jsonify({'message': 'Username cannot be empty'}), 400
-            
+
         # Check if username is already taken by another user
         if updated_username.lower() != user['username'].lower():
             existing = db.execute("SELECT id FROM users WHERE LOWER(username) = LOWER(?) AND id != ?", (updated_username, user_id)).fetchone()
             if existing:
                 return jsonify({'message': 'Username is already taken'}), 400
-                
+
         profile_image_fn = user['profile_image']
         if profile_image_b64:
-            profile_image_fn = save_base64_image(profile_image_b64, 'profile_avatar')
-            
+            saved_img = save_base64_image(profile_image_b64, 'profile_avatar')
+            if not saved_img:
+                return jsonify({'message': 'Invalid or oversized profile image'}), 400
+            profile_image_fn = saved_img
+
         if password:
             hashed_pwd = generate_password_hash(password)
-            db.execute("UPDATE users SET username=?, name=?, role=?, phone=?, email=?, permissions=?, is_active=?, password=?, profile_image=? WHERE id=?", 
+            db.execute("UPDATE users SET username=?, name=?, role=?, phone=?, email=?, permissions=?, is_active=?, password=?, profile_image=? WHERE id=?",
                        (updated_username, name, role, phone, email, perms_json, is_active, hashed_pwd, profile_image_fn, user_id))
         else:
-            db.execute("UPDATE users SET username=?, name=?, role=?, phone=?, email=?, permissions=?, is_active=?, profile_image=? WHERE id=?", 
+            db.execute("UPDATE users SET username=?, name=?, role=?, phone=?, email=?, permissions=?, is_active=?, profile_image=? WHERE id=?",
                        (updated_username, name, role, phone, email, perms_json, is_active, profile_image_fn, user_id))
-        db.commit()
-        
-        # Update active sessions if any exist for the modified user
-        fresh_user = db.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
-        if fresh_user:
-            updated_user_data = {
-                'id': fresh_user['id'],
-                'username': fresh_user['username'],
-                'name': fresh_user['name'],
-                'role': fresh_user['role'],
-                'language': fresh_user['language'],
-                'phone': fresh_user['phone'],
-                'email': fresh_user['email'],
-                'permissions': _parse_user_permissions(fresh_user['permissions']),
-                'profile_image': fresh_user['profile_image']
-            }
-            for token, session in ACTIVE_SESSIONS.items():
-                if session['user']['id'] == user_id:
-                    session['user'] = updated_user_data
-                    db.execute("UPDATE sessions SET user_json = ? WHERE token = ?", (json.dumps(updated_user_data), token))
-            db.commit()
-            
+
+        # Revoke or synchronize active sessions
+        if not is_active:
+            _revoke_user_sessions(db, user_id)
+        else:
+            if password:
+                keep_tok = _get_bearer_token() if user_id == current_user['id'] else None
+                _revoke_user_sessions(db, user_id, keep_token=keep_tok)
+            fresh_user = db.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+            if fresh_user:
+                updated_user_data = {
+                    'id': fresh_user['id'],
+                    'username': fresh_user['username'],
+                    'name': fresh_user['name'],
+                    'role': fresh_user['role'],
+                    'language': fresh_user['language'],
+                    'phone': fresh_user['phone'],
+                    'email': fresh_user['email'],
+                    'permissions': _parse_user_permissions(fresh_user['permissions']),
+                    'profile_image': fresh_user['profile_image']
+                }
+                _sync_user_sessions(db, user_id, updated_user_data)
+
         log_audit(current_user['id'], current_user['username'], current_user['role'], 'UPDATE_USER', f"Updated user {updated_username}")
+        db.commit()
         return jsonify({'message': 'User updated successfully'})
-        
+
     # DELETE (Soft Deactivate)
+    if user_id == current_user['id']:
+        return jsonify({'message': 'Coordinators cannot deactivate their own account'}), 400
+    if user['role'] == 'coordinator' and user['is_active']:
+        active_coords = db.execute(
+            "SELECT COUNT(*) as cnt FROM users WHERE role = 'coordinator' AND is_active = 1 AND id != ?",
+            (user_id,)
+        ).fetchone()['cnt']
+        if active_coords == 0:
+            return jsonify({'message': 'Cannot deactivate the last active coordinator'}), 400
+
     db.execute("UPDATE users SET is_active = 0 WHERE id = ?", (user_id,))
+    _revoke_user_sessions(db, user_id)
     log_audit(current_user['id'], current_user['username'], current_user['role'], 'DEACTIVATE_USER', f"Deactivated user {user['username']}")
     db.commit()
     return jsonify({'message': 'User deactivated successfully'})
 
 
 @app.route('/api/users/<int:user_id>/reset_code', methods=['POST'])
-@login_required(['coordinator'])
+@login_required(['coordinator'], permission='users')
 def users_generate_reset_code(user_id):
     import secrets
     db = get_db()
     current_user = get_current_user()
-    
+    if current_user['role'] != 'coordinator':
+        return jsonify({'message': 'Forbidden. Only coordinators can generate reset codes.'}), 403
+
     user = db.execute("SELECT * FROM users WHERE id = ? AND is_active = 1", (user_id,)).fetchone()
     if not user:
         return jsonify({'message': 'User not found or inactive'}), 404
-        
+
     code = f"{secrets.randbelow(900000) + 100000}"
+    code_hash = generate_password_hash(code)
     expires_at = (datetime.datetime.now() + datetime.timedelta(hours=24)).strftime('%Y-%m-%d %H:%M:%S')
-    
+
     db.execute(
-        "UPDATE users SET reset_code = ?, reset_code_expires = ?, reset_requested = 0 WHERE id = ?",
-        (code, expires_at, user_id)
+        "UPDATE users SET reset_code = ?, reset_code_expires = ?, reset_requested = 0, reset_attempts = 0 WHERE id = ?",
+        (code_hash, expires_at, user_id)
     )
     log_audit(current_user['id'], current_user['username'], current_user['role'], 'GENERATE_RESET_CODE', f"Generated reset code for {user['username']}")
     db.commit()
@@ -909,24 +1141,29 @@ def users_generate_reset_code(user_id):
 
 
 @app.route('/api/users/approve/<int:user_id>', methods=['POST'])
-@login_required(['coordinator'])
+@login_required(['coordinator'], permission='users')
 def users_approve(user_id):
     db = get_db()
     current_user = get_current_user()
-    
-    data = request.json or {}
+    if current_user['role'] != 'coordinator':
+        return jsonify({'message': 'Forbidden. Only coordinators can approve or reject registrations.'}), 403
+
+    data = _get_json_body()
     approve = data.get('approve', True)
-    
+
     user = db.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
     if not user:
         return jsonify({'message': 'User not found'}), 404
-        
+
     if approve:
         db.execute("UPDATE users SET is_approved = 1 WHERE id = ?", (user_id,))
         log_audit(current_user['id'], current_user['username'], current_user['role'], 'APPROVE_USER', f"Approved user {user['username']}")
         db.commit()
         return jsonify({'message': 'User approved successfully'})
     else:
+        if user['is_approved']:
+            return jsonify({'message': 'Cannot reject an already approved user; deactivate them instead'}), 400
+        _revoke_user_sessions(db, user_id)
         db.execute("DELETE FROM users WHERE id = ?", (user_id,))
         log_audit(current_user['id'], current_user['username'], current_user['role'], 'REJECT_USER', f"Rejected registration for {user['username']}")
         db.commit()
@@ -938,47 +1175,57 @@ def update_profile():
     user = get_current_user()
     if not user:
         return jsonify({'message': 'Unauthorized'}), 401
-        
-    data = request.json or {}
-    name = data.get('name')
-    username = data.get('username')
-    password = data.get('password')
+
+    data = _get_json_body()
+    name = _clean_str(data.get('name')) if 'name' in data else None
+    username = _clean_str(data.get('username')) if 'username' in data else None
+    password = data.get('password') if isinstance(data.get('password'), str) and data.get('password') else None
+    current_password = data.get('current_password') if isinstance(data.get('current_password'), str) else None
     profile_image_b64 = data.get('profile_image')
-    
+
     db = get_db()
     db_user = db.execute("SELECT * FROM users WHERE id = ?", (user['id'],)).fetchone()
     if not db_user:
         return jsonify({'message': 'User not found'}), 404
-        
+
+    if password:
+        if len(password) < 8:
+            return jsonify({'message': 'Password must be at least 8 characters long'}), 400
+        if current_password is not None and not check_password_hash(db_user['password'], current_password):
+            return jsonify({'message': 'Current password is incorrect'}), 403
+
     updated_name = name if name else db_user['name']
-    updated_username = username.strip() if username else db_user['username']
-    updated_phone = (data.get('phone').strip() or None) if 'phone' in data and data.get('phone') is not None else db_user['phone']
-    updated_email = (data.get('email').strip() or None) if 'email' in data and data.get('email') is not None else db_user['email']
+    updated_username = username if username else db_user['username']
+    updated_phone = (_clean_str(data.get('phone')) or None) if 'phone' in data else db_user['phone']
+    updated_email = (_clean_str(data.get('email')) or None) if 'email' in data else db_user['email']
     updated_profile_image = db_user['profile_image']
-    
+
     if not updated_username:
         return jsonify({'message': 'Username cannot be empty'}), 400
-        
+
     # Check if username is already taken by another user
     if updated_username.lower() != db_user['username'].lower():
         existing = db.execute("SELECT id FROM users WHERE LOWER(username) = LOWER(?) AND id != ?", (updated_username, user['id'])).fetchone()
         if existing:
             return jsonify({'message': 'Username is already taken'}), 400
-            
+
     if profile_image_b64:
-        updated_profile_image = save_base64_image(profile_image_b64, 'profile_avatar')
-        
+        saved_img = save_base64_image(profile_image_b64, 'profile_avatar')
+        if not saved_img:
+            return jsonify({'message': 'Invalid or oversized profile image'}), 400
+        updated_profile_image = saved_img
+
     if password:
         hashed_pwd = generate_password_hash(password)
         db.execute("UPDATE users SET username = ?, name = ?, phone = ?, email = ?, password = ?, profile_image = ? WHERE id = ?",
                    (updated_username, updated_name, updated_phone, updated_email, hashed_pwd, updated_profile_image, user['id']))
+        # Revoke all OTHER active sessions for this user when password changes
+        _revoke_user_sessions(db, user['id'], keep_token=_get_bearer_token())
     else:
         db.execute("UPDATE users SET username = ?, name = ?, phone = ?, email = ?, profile_image = ? WHERE id = ?",
                    (updated_username, updated_name, updated_phone, updated_email, updated_profile_image, user['id']))
-                   
-    db.commit()
-    
-    # Update active sessions
+
+    # Update remaining active sessions
     updated_user_data = {
         'id': user['id'],
         'username': updated_username,
@@ -990,16 +1237,10 @@ def update_profile():
         'permissions': _parse_user_permissions(db_user['permissions']),
         'profile_image': updated_profile_image
     }
-    
-    for token, session in ACTIVE_SESSIONS.items():
-        if session['user']['id'] == user['id']:
-            session['user'] = updated_user_data
-            db.execute("UPDATE sessions SET user_json = ? WHERE token = ?", (json.dumps(updated_user_data), token))
-            
+    _sync_user_sessions(db, user['id'], updated_user_data)
+    log_audit(user['id'], updated_username, user['role'], 'UPDATE_PROFILE', "Updated their own profile details")
     db.commit()
-            
-    log_audit(user['id'], updated_username, user['role'], 'UPDATE_PROFILE', f"Updated their own profile details")
-    
+
     return jsonify({'message': 'Profile updated successfully', 'user': updated_user_data})
 
 @app.route('/api/users/profile/language', methods=['POST'])
@@ -1008,72 +1249,96 @@ def update_profile_language():
     user = get_current_user()
     if not user:
         return jsonify({'message': 'Unauthorized'}), 401
-    lang = request.json.get('language')
+    data = _get_json_body()
+    lang = data.get('language')
     if lang not in ['en', 'fr', 'ar']:
         return jsonify({'message': 'Invalid language choice'}), 400
     db = get_db()
     db.execute("UPDATE users SET language = ? WHERE id = ?", (lang, user['id']))
-    
-    # Update current session dictionary if active
-    for token, session in ACTIVE_SESSIONS.items():
-        if session['user']['id'] == user['id']:
-            session['user']['language'] = lang
-            
+
+    updated_user_data = dict(user)
+    updated_user_data['language'] = lang
+    _sync_user_sessions(db, user['id'], updated_user_data)
+
     db.commit()
     return jsonify({'message': 'Language updated successfully'})
 
 # --- Facility Hierarchy API ---
 @app.route('/api/facility', methods=['GET', 'POST'])
-@login_required(['coordinator', 'supervisor'])
+@login_required(['coordinator', 'supervisor'], permission='facility')
 def facility_list_create():
     db = get_db()
     current_user = get_current_user()
-    
+
     if request.method == 'GET':
         rows = db.execute("SELECT * FROM facility_nodes WHERE is_active = 1").fetchall()
         return jsonify([dict(r) for r in rows])
-        
+
     # POST (Coordinator only can create/modify)
     if current_user['role'] != 'coordinator':
         return jsonify({'message': 'Forbidden'}), 403
-        
-    data = request.json or {}
-    parent_id = data.get('parent_id')
-    type = data.get('type')
-    name = data.get('name')
-    description = data.get('description')
-    assigned_protocol_id = data.get('assigned_protocol_id')
-    
-    if not type or not name:
+
+    data = _get_json_body()
+    parent_id = data.get('parent_id') or None
+    node_type = _clean_str(data.get('type')).lower()
+    name = _clean_str(data.get('name'))
+    description = data.get('description') if isinstance(data.get('description'), str) else None
+    assigned_protocol_id = data.get('assigned_protocol_id') or None
+
+    if not node_type or not name:
         return jsonify({'message': 'Missing required fields'}), 400
-        
+    if node_type not in VALID_FACILITY_TYPES:
+        return jsonify({'message': f'Invalid facility type. Allowed: {", ".join(VALID_FACILITY_TYPES)}'}), 400
+
+    if parent_id is not None:
+        pnode = db.execute("SELECT id FROM facility_nodes WHERE id = ? AND is_active = 1", (parent_id,)).fetchone()
+        if not pnode:
+            return jsonify({'message': 'Parent facility node not found'}), 400
+    if assigned_protocol_id is not None:
+        proto = db.execute("SELECT id FROM protocols WHERE id = ? AND is_active = 1", (assigned_protocol_id,)).fetchone()
+        if not proto:
+            return jsonify({'message': 'Assigned protocol not found'}), 400
+
     db.execute(
         "INSERT INTO facility_nodes (parent_id, type, name, description, assigned_protocol_id) VALUES (?, ?, ?, ?, ?)",
-        (parent_id or None, type, name, description, assigned_protocol_id or None)
+        (parent_id, node_type, name, description, assigned_protocol_id)
     )
-    log_audit(current_user['id'], current_user['username'], current_user['role'], 'CREATE_FACILITY_NODE', f"Created node {name} ({type})")
+    log_audit(current_user['id'], current_user['username'], current_user['role'], 'CREATE_FACILITY_NODE', f"Created node {name} ({node_type})")
     db.commit()
     return jsonify({'message': 'Facility node created successfully'})
 
 @app.route('/api/facility/<int:node_id>', methods=['PUT', 'DELETE'])
-@login_required(['coordinator'])
+@login_required(['coordinator'], permission='facility')
 def facility_update_delete(node_id):
     db = get_db()
     current_user = get_current_user()
-    
+    if current_user['role'] != 'coordinator':
+        return jsonify({'message': 'Forbidden'}), 403
+
     node = db.execute("SELECT * FROM facility_nodes WHERE id = ?", (node_id,)).fetchone()
     if not node:
         return jsonify({'message': 'Node not found'}), 404
-        
+
     if request.method == 'PUT':
-        data = request.json or {}
-        name = data.get('name', node['name'])
+        data = _get_json_body()
+        name = _clean_str(data.get('name')) if 'name' in data else node['name']
+        if not name:
+            return jsonify({'message': 'Node name cannot be empty'}), 400
         description = data.get('description', node['description'])
-        status = data.get('status', node['status'])
-        assigned_protocol_id = data.get('assigned_protocol_id')
-        
-        actual_protocol = assigned_protocol_id if assigned_protocol_id != "" else None
-        
+        status = _clean_str(data.get('status')).lower() if 'status' in data else node['status']
+        if status not in VALID_FACILITY_STATUSES:
+            return jsonify({'message': f'Invalid status. Allowed: {", ".join(VALID_FACILITY_STATUSES)}'}), 400
+
+        if 'assigned_protocol_id' in data:
+            raw_proto = data.get('assigned_protocol_id')
+            actual_protocol = raw_proto if raw_proto not in ('', None) else None
+            if actual_protocol is not None:
+                proto = db.execute("SELECT id FROM protocols WHERE id = ? AND is_active = 1", (actual_protocol,)).fetchone()
+                if not proto:
+                    return jsonify({'message': 'Assigned protocol not found'}), 400
+        else:
+            actual_protocol = node['assigned_protocol_id']
+
         db.execute(
             "UPDATE facility_nodes SET name = ?, description = ?, status = ?, assigned_protocol_id = ? WHERE id = ?",
             (name, description, status, actual_protocol, node_id)
@@ -1081,20 +1346,48 @@ def facility_update_delete(node_id):
         log_audit(current_user['id'], current_user['username'], current_user['role'], 'UPDATE_FACILITY_NODE', f"Updated node {name}")
         db.commit()
         return jsonify({'message': 'Facility node updated successfully'})
-        
-    # DELETE (Soft delete)
-    db.execute("UPDATE facility_nodes SET is_active = 0 WHERE id = ?", (node_id,))
-    log_audit(current_user['id'], current_user['username'], current_user['role'], 'DELETE_FACILITY_NODE', f"Soft deleted node {node['name']}")
+
+    # DELETE (Soft delete node and all active descendants to avoid orphaned children)
+    to_deactivate = [node_id]
+    idx = 0
+    while idx < len(to_deactivate):
+        curr = to_deactivate[idx]
+        idx += 1
+        children = db.execute("SELECT id FROM facility_nodes WHERE parent_id = ? AND is_active = 1", (curr,)).fetchall()
+        for ch in children:
+            if ch['id'] not in to_deactivate:
+                to_deactivate.append(ch['id'])
+    ph = ','.join('?' * len(to_deactivate))
+    db.execute(f"UPDATE facility_nodes SET is_active = 0 WHERE id IN ({ph})", to_deactivate)
+    log_audit(current_user['id'], current_user['username'], current_user['role'], 'DELETE_FACILITY_NODE', f"Soft deleted node {node['name']} (+{len(to_deactivate) - 1} descendants)")
     db.commit()
     return jsonify({'message': 'Facility node removed successfully'})
 
 # --- Sanitation Protocol Management API ---
+def _validate_protocol_requirements(db, requirements):
+    """Validate protocol requirements list; returns (ok, parsed_list_or_error_msg)."""
+    if not isinstance(requirements, list):
+        return False, 'Requirements must be a list'
+    parsed = []
+    for r in requirements:
+        if not isinstance(r, dict) or 'item_id' not in r or 'quantity_required' not in r:
+            return False, 'Each requirement must include item_id and quantity_required'
+        qty = _parse_finite_float(r.get('quantity_required'))
+        if qty is None or qty <= 0:
+            return False, 'Requirement quantity_required must be a positive number'
+        item = db.execute("SELECT id FROM inventory WHERE id = ? AND is_active = 1", (r['item_id'],)).fetchone()
+        if not item:
+            return False, f"Inventory item #{r['item_id']} not found"
+        parsed.append((item['id'], qty))
+    return True, parsed
+
+
 @app.route('/api/protocols', methods=['GET', 'POST'])
 @login_required(['coordinator', 'supervisor'], permission='protocols')
 def protocols_list_create():
     db = get_db()
     current_user = get_current_user()
-    
+
     if request.method == 'GET':
         rows = db.execute("SELECT * FROM protocols WHERE is_active = 1").fetchall()
         protocols_list = []
@@ -1114,62 +1407,86 @@ def protocols_list_create():
             p_dict['requirements'] = [dict(req) for req in reqs]
             protocols_list.append(p_dict)
         return jsonify(protocols_list)
-        
-    # POST (Coordinator or Supervisor)
-    data = request.json or {}
-    name = data.get('name')
+
+    # POST (Coordinator or Supervisor only)
+    if current_user['role'] not in ['coordinator', 'supervisor']:
+        return jsonify({'message': 'Forbidden'}), 403
+    data = _get_json_body()
+    name = _clean_str(data.get('name'))
     description = data.get('description')
     steps = data.get('steps', [])
     estimated_duration = data.get('estimated_duration')
     requirements = data.get('requirements', [])
     # Trilingual fields (optional)
-    name_fr = data.get('name_fr') or None
+    name_fr = _clean_str(data.get('name_fr')) or None
     description_fr = data.get('description_fr') or None
     steps_fr = data.get('steps_fr', [])
-    name_ar = data.get('name_ar') or None
+    name_ar = _clean_str(data.get('name_ar')) or None
     description_ar = data.get('description_ar') or None
     steps_ar = data.get('steps_ar', [])
 
-    if not name or not steps or not estimated_duration:
+    if not name or not isinstance(steps, list) or not steps or estimated_duration is None:
         return jsonify({'message': 'Missing required protocol fields'}), 400
+    try:
+        dur_val = int(estimated_duration)
+        if dur_val <= 0:
+            raise ValueError()
+    except (TypeError, ValueError):
+        return jsonify({'message': 'Estimated duration must be a positive integer'}), 400
+
+    ok_req, parsed_reqs = _validate_protocol_requirements(db, requirements)
+    if not ok_req:
+        return jsonify({'message': parsed_reqs}), 400
 
     cursor = db.cursor()
     cursor.execute(
         "INSERT INTO protocols (name, description, steps, estimated_duration, "
         "name_fr, description_fr, steps_fr, name_ar, description_ar, steps_ar) "
         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (name, description, json.dumps(steps), estimated_duration,
+        (name, description, json.dumps(steps), dur_val,
          name_fr, description_fr, json.dumps(steps_fr) if steps_fr else None,
          name_ar, description_ar, json.dumps(steps_ar) if steps_ar else None)
     )
     protocol_id = cursor.lastrowid
 
-    for r in requirements:
+    for item_id, qty_req in parsed_reqs:
         cursor.execute(
             "INSERT INTO protocol_requirements (protocol_id, item_id, quantity_required) VALUES (?, ?, ?)",
-            (protocol_id, r['item_id'], r['quantity_required'])
+            (protocol_id, item_id, qty_req)
         )
     log_audit(current_user['id'], current_user['username'], current_user['role'], 'CREATE_PROTOCOL', f"Created protocol {name}")
     db.commit()
     return jsonify({'message': 'Sanitation protocol created successfully'})
 
 @app.route('/api/protocols/<int:protocol_id>', methods=['PUT', 'DELETE'])
-@login_required(['coordinator', 'supervisor'])
+@login_required(['coordinator', 'supervisor'], permission='protocols')
 def protocols_update_delete(protocol_id):
     db = get_db()
     current_user = get_current_user()
-    
+    if current_user['role'] not in ['coordinator', 'supervisor']:
+        return jsonify({'message': 'Forbidden'}), 403
+
     proto = db.execute("SELECT * FROM protocols WHERE id = ?", (protocol_id,)).fetchone()
     if not proto:
         return jsonify({'message': 'Protocol not found'}), 404
-        
+
     if request.method == 'PUT':
-        data = request.json or {}
-        name = data.get('name', proto['name'])
+        data = _get_json_body()
+        name = _clean_str(data.get('name')) if 'name' in data else proto['name']
+        if not name:
+            return jsonify({'message': 'Protocol name cannot be empty'}), 400
         description = data.get('description', proto['description'])
         steps = data.get('steps', json.loads(proto['steps']))
-        estimated_duration = data.get('estimated_duration', proto['estimated_duration'])
-        requirements = data.get('requirements', [])
+        if not isinstance(steps, list) or not steps:
+            return jsonify({'message': 'Protocol steps must be a non-empty list'}), 400
+        raw_dur = data.get('estimated_duration', proto['estimated_duration'])
+        try:
+            dur_val = int(raw_dur)
+            if dur_val <= 0:
+                raise ValueError()
+        except (TypeError, ValueError):
+            return jsonify({'message': 'Estimated duration must be a positive integer'}), 400
+
         # Trilingual fields (use existing value if key absent from payload)
         name_fr = data.get('name_fr', proto['name_fr']) or None
         description_fr = data.get('description_fr', proto['description_fr']) or None
@@ -1178,26 +1495,34 @@ def protocols_update_delete(protocol_id):
         description_ar = data.get('description_ar', proto['description_ar']) or None
         steps_ar = data.get('steps_ar', json.loads(proto['steps_ar']) if proto['steps_ar'] else [])
 
+        if 'requirements' in data:
+            ok_req, parsed_reqs = _validate_protocol_requirements(db, data.get('requirements'))
+            if not ok_req:
+                return jsonify({'message': parsed_reqs}), 400
+        else:
+            parsed_reqs = None
+
         db.execute(
             "UPDATE protocols SET name = ?, description = ?, steps = ?, estimated_duration = ?, "
             "name_fr = ?, description_fr = ?, steps_fr = ?, "
             "name_ar = ?, description_ar = ?, steps_ar = ? WHERE id = ?",
-            (name, description, json.dumps(steps), estimated_duration,
+            (name, description, json.dumps(steps), dur_val,
              name_fr, description_fr, json.dumps(steps_fr) if steps_fr else None,
              name_ar, description_ar, json.dumps(steps_ar) if steps_ar else None,
              protocol_id)
         )
 
-        db.execute("DELETE FROM protocol_requirements WHERE protocol_id = ?", (protocol_id,))
-        for r in requirements:
-            db.execute(
-                "INSERT INTO protocol_requirements (protocol_id, item_id, quantity_required) VALUES (?, ?, ?)",
-                (protocol_id, r['item_id'], r['quantity_required'])
-            )
+        if parsed_reqs is not None:
+            db.execute("DELETE FROM protocol_requirements WHERE protocol_id = ?", (protocol_id,))
+            for item_id, qty_req in parsed_reqs:
+                db.execute(
+                    "INSERT INTO protocol_requirements (protocol_id, item_id, quantity_required) VALUES (?, ?, ?)",
+                    (protocol_id, item_id, qty_req)
+                )
         log_audit(current_user['id'], current_user['username'], current_user['role'], 'UPDATE_PROTOCOL', f"Updated protocol {name}")
         db.commit()
         return jsonify({'message': 'Protocol updated successfully'})
-        
+
     # DELETE (Soft delete)
     db.execute("UPDATE protocols SET is_active = 0 WHERE id = ?", (protocol_id,))
     log_audit(current_user['id'], current_user['username'], current_user['role'], 'DELETE_PROTOCOL', f"Deleted protocol {proto['name']}")
@@ -1210,25 +1535,29 @@ def protocols_update_delete(protocol_id):
 def inventory_list_create():
     db = get_db()
     current_user = get_current_user()
-    
+
     if request.method == 'GET':
         rows = db.execute("SELECT * FROM inventory WHERE is_active = 1").fetchall()
         return jsonify([dict(r) for r in rows])
-        
+
     # POST (Coordinator or Supervisor can create stock templates)
     if current_user['role'] not in ['coordinator', 'supervisor']:
         return jsonify({'message': 'Forbidden'}), 403
-        
-    data = request.json or {}
-    name = data.get('name')
-    category = data.get('category')
-    stock = data.get('stock', 0.0)
-    min_stock = data.get('min_stock', 0.0)
-    unit = data.get('unit')
-    
+
+    data = _get_json_body()
+    name = _clean_str(data.get('name'))
+    category = _clean_str(data.get('category')).lower()
+    stock = _parse_finite_float(data.get('stock', 0.0))
+    min_stock = _parse_finite_float(data.get('min_stock', 0.0))
+    unit = _clean_str(data.get('unit'))
+
     if not name or not category or not unit:
         return jsonify({'message': 'Missing required fields'}), 400
-        
+    if category not in VALID_INVENTORY_CATEGORIES:
+        return jsonify({'message': f'Invalid category. Allowed: {", ".join(VALID_INVENTORY_CATEGORIES)}'}), 400
+    if stock is None or stock < 0 or min_stock is None or min_stock < 0:
+        return jsonify({'message': 'Stock and min_stock must be non-negative numbers'}), 400
+
     db.execute(
         "INSERT INTO inventory (name, category, stock, min_stock, unit) VALUES (?, ?, ?, ?, ?)",
         (name, category, stock, min_stock, unit)
@@ -1238,22 +1567,31 @@ def inventory_list_create():
     return jsonify({'message': 'Inventory item added successfully'})
 
 @app.route('/api/inventory/<int:item_id>', methods=['PUT', 'DELETE'])
-@login_required(['coordinator', 'supervisor'])
+@login_required(['coordinator', 'supervisor'], permission='inventory')
 def inventory_update_delete(item_id):
     db = get_db()
     current_user = get_current_user()
-    
+    if current_user['role'] not in ['coordinator', 'supervisor']:
+        return jsonify({'message': 'Forbidden'}), 403
+
     item = db.execute("SELECT * FROM inventory WHERE id = ?", (item_id,)).fetchone()
     if not item:
         return jsonify({'message': 'Inventory item not found'}), 404
-        
+
     if request.method == 'PUT':
-        data = request.json or {}
-        name = data.get('name', item['name'])
-        category = data.get('category', item['category'])
-        min_stock = data.get('min_stock', item['min_stock'])
-        unit = data.get('unit', item['unit'])
-        
+        data = _get_json_body()
+        name = _clean_str(data.get('name')) if 'name' in data else item['name']
+        category = _clean_str(data.get('category')).lower() if 'category' in data else item['category']
+        min_stock = _parse_finite_float(data.get('min_stock')) if 'min_stock' in data else item['min_stock']
+        unit = _clean_str(data.get('unit')) if 'unit' in data else item['unit']
+
+        if not name or not unit:
+            return jsonify({'message': 'Name and unit cannot be empty'}), 400
+        if category not in VALID_INVENTORY_CATEGORIES:
+            return jsonify({'message': f'Invalid category. Allowed: {", ".join(VALID_INVENTORY_CATEGORIES)}'}), 400
+        if min_stock is None or min_stock < 0:
+            return jsonify({'message': 'min_stock must be a non-negative number'}), 400
+
         db.execute(
             "UPDATE inventory SET name = ?, category = ?, min_stock = ?, unit = ? WHERE id = ?",
             (name, category, min_stock, unit, item_id)
@@ -1261,7 +1599,7 @@ def inventory_update_delete(item_id):
         log_audit(current_user['id'], current_user['username'], current_user['role'], 'UPDATE_INVENTORY_ITEM', f"Updated item {name}")
         db.commit()
         return jsonify({'message': 'Inventory item updated successfully'})
-        
+
     # DELETE (Soft delete)
     db.execute("UPDATE inventory SET is_active = 0 WHERE id = ?", (item_id,))
     log_audit(current_user['id'], current_user['username'], current_user['role'], 'DELETE_INVENTORY_ITEM', f"Deleted item {item['name']}")
@@ -1376,23 +1714,27 @@ def _notify_task_assignment(db, current_user, task_id, protocol_id, node_id, wor
 
 
 @app.route('/api/inventory/<int:item_id>/adjust', methods=['POST'])
-@login_required(['coordinator', 'supervisor'])
+@login_required(['coordinator', 'supervisor'], permission='inventory')
 def inventory_adjust_stock(item_id):
     db = get_db()
     current_user = get_current_user()
-    
-    item = db.execute("SELECT * FROM inventory WHERE id = ?", (item_id,)).fetchone()
+    if current_user['role'] not in ['coordinator', 'supervisor']:
+        return jsonify({'message': 'Forbidden'}), 403
+
+    item = db.execute("SELECT * FROM inventory WHERE id = ? AND is_active = 1", (item_id,)).fetchone()
     if not item:
         return jsonify({'message': 'Inventory item not found'}), 404
-        
-    data = request.json or {}
+
+    data = _get_json_body()
     quantity = data.get('quantity')
-    notes = data.get('notes', '')
-    
-    if quantity is None:
-        return jsonify({'message': 'Quantity is required'}), 400
-        
-    qty = float(quantity)
+    notes = _clean_str(data.get('notes'))
+
+    qty = _parse_finite_float(quantity)
+    if qty is None or qty == 0:
+        return jsonify({'message': 'Quantity must be a non-zero finite number'}), 400
+    if item['stock'] + qty < 0:
+        return jsonify({'message': f"Insufficient stock. Current stock is {item['stock']} {item['unit']}."}), 400
+
     db.execute("UPDATE inventory SET stock = stock + ? WHERE id = ?", (qty, item_id))
     db.execute(
         "INSERT INTO inventory_logs (item_id, quantity, user_id, notes) VALUES (?, ?, ?, ?)",
@@ -1405,11 +1747,11 @@ def inventory_adjust_stock(item_id):
     return jsonify({'message': 'Stock adjusted successfully'})
 
 @app.route('/api/inventory/logs', methods=['GET'])
-@login_required(['coordinator', 'supervisor'])
+@login_required(['coordinator', 'supervisor'], permission='inventory')
 def inventory_logs():
     db = get_db()
     item_id = request.args.get('item_id')
-    limit = min(int(request.args.get('limit', 500)), 2000)
+    limit = _parse_limit(request.args.get('limit'), default=500, max_val=2000)
     if item_id:
         rows = db.execute(
             "SELECT il.*, i.name as item_name, i.unit, u.name as user_name "
@@ -1431,13 +1773,13 @@ def inventory_logs():
 
 # --- Tasks Workflow API ---
 @app.route('/api/tasks', methods=['GET', 'POST'])
-@login_required(['coordinator', 'supervisor', 'worker', 'validator'])
+@login_required(['coordinator', 'supervisor', 'worker', 'validator'], permission='tasks')
 def tasks_list_create():
     db = get_db()
     current_user = get_current_user()
-    
+
     if request.method == 'GET':
-        limit = min(int(request.args.get('limit', 500)), 2000)
+        limit = _parse_limit(request.args.get('limit'), default=500, max_val=2000)
         proto_cols = (
             "p.name as protocol_name, p.steps as protocol_steps, p.description as protocol_description, "
             "p.name_fr as protocol_name_fr, p.description_fr as protocol_description_fr, p.steps_fr as protocol_steps_fr, "
@@ -1514,19 +1856,35 @@ def tasks_list_create():
     # POST (Supervisor or Coordinator only)
     if current_user['role'] not in ['coordinator', 'supervisor']:
         return jsonify({'message': 'Forbidden'}), 403
-        
-    data = request.json or {}
+
+    data = _get_json_body()
     protocol_id = data.get('protocol_id')
     worker_id = data.get('worker_id')
     supervisor_id = data.get('supervisor_id') or current_user['id']
+    if current_user['role'] != 'coordinator':
+        # Non-coordinator supervisors cannot forge another supervisor_id
+        supervisor_id = current_user['id']
     node_id = data.get('node_id')
     photo_location_b64 = data.get('photo_location')
-    
+
     if not protocol_id or not worker_id or not node_id:
         return jsonify({'message': 'Missing protocol, worker, or facility node'}), 400
-        
-    fn_location = save_base64_image(photo_location_b64, 'location') if photo_location_b64 else None
-    
+
+    if not db.execute("SELECT id FROM protocols WHERE id = ? AND is_active = 1", (protocol_id,)).fetchone():
+        return jsonify({'message': 'Protocol not found or inactive'}), 400
+    if not db.execute("SELECT id FROM facility_nodes WHERE id = ? AND is_active = 1", (node_id,)).fetchone():
+        return jsonify({'message': 'Facility node not found or inactive'}), 400
+    if not db.execute("SELECT id FROM users WHERE id = ? AND is_active = 1 AND is_approved = 1", (worker_id,)).fetchone():
+        return jsonify({'message': 'Assigned worker not found or inactive'}), 400
+    if not db.execute("SELECT id FROM users WHERE id = ? AND is_active = 1 AND is_approved = 1 AND role IN ('coordinator', 'supervisor')", (supervisor_id,)).fetchone():
+        return jsonify({'message': 'Assigned supervisor not found or invalid role'}), 400
+
+    fn_location = None
+    if photo_location_b64:
+        fn_location = save_base64_image(photo_location_b64, 'location')
+        if not fn_location:
+            return jsonify({'message': 'Invalid or oversized location photo'}), 400
+
     cursor = db.execute(
         "INSERT INTO tasks (protocol_id, worker_id, supervisor_id, node_id, status, photo_location) VALUES (?, ?, ?, ?, 'assigned', ?)",
         (protocol_id, worker_id, supervisor_id, node_id, fn_location)
@@ -1541,53 +1899,81 @@ def tasks_list_create():
 
 
 @app.route('/api/tasks/<int:task_id>', methods=['PUT', 'DELETE'])
-@login_required(['coordinator', 'supervisor'])
+@login_required(['coordinator', 'supervisor'], permission='tasks')
 def task_edit_delete(task_id):
     db = get_db()
     current_user = get_current_user()
-    
+    if current_user['role'] not in ['coordinator', 'supervisor']:
+        return jsonify({'message': 'Forbidden'}), 403
+
     # Check if task exists
     task = db.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
     if not task:
         return jsonify({'message': 'Task not found'}), 404
-        
+
+    if task['status'] == 'completed':
+        return jsonify({'message': 'Completed tasks cannot be edited or deleted'}), 400
+
     if request.method == 'DELETE':
         db.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
         log_audit(current_user['id'], current_user['username'], current_user['role'], 'DELETE_TASK', f"Deleted task {task_id}")
         db.commit()
         return jsonify({'message': 'Task deleted successfully'})
-        
+
     # PUT
-    data = request.json or {}
+    data = _get_json_body()
     protocol_id = data.get('protocol_id')
     worker_id = data.get('worker_id')
     supervisor_id = data.get('supervisor_id') or task['supervisor_id']
+    if current_user['role'] != 'coordinator':
+        supervisor_id = task['supervisor_id']
     node_id = data.get('node_id')
     status = data.get('status')
-    notes = data.get('notes')
     photo_location = data.get('photo_location')
-    
+
     if not protocol_id or not worker_id or not node_id:
         return jsonify({'message': 'Missing protocol, worker, or facility node'}), 400
-        
+
+    if not db.execute("SELECT id FROM protocols WHERE id = ? AND is_active = 1", (protocol_id,)).fetchone():
+        return jsonify({'message': 'Protocol not found or inactive'}), 400
+    if not db.execute("SELECT id FROM facility_nodes WHERE id = ? AND is_active = 1", (node_id,)).fetchone():
+        return jsonify({'message': 'Facility node not found or inactive'}), 400
+    if not db.execute("SELECT id FROM users WHERE id = ? AND is_active = 1 AND is_approved = 1", (worker_id,)).fetchone():
+        return jsonify({'message': 'Assigned worker not found or inactive'}), 400
+    if not db.execute("SELECT id FROM users WHERE id = ? AND is_active = 1 AND is_approved = 1 AND role IN ('coordinator', 'supervisor')", (supervisor_id,)).fetchone():
+        return jsonify({'message': 'Assigned supervisor not found or invalid role'}), 400
+
+    final_status = task['status']
+    if status is not None:
+        clean_status = _clean_str(status)
+        if clean_status not in VALID_TASK_STATUSES:
+            return jsonify({'message': f'Invalid task status. Allowed: {", ".join(VALID_TASK_STATUSES)}'}), 400
+        if clean_status == 'completed':
+            return jsonify({'message': 'Tasks cannot be marked completed directly via edit; use the validation endpoint'}), 400
+        final_status = clean_status
+
+    final_notes = data['notes'] if 'notes' in data else task['notes']
+
     final_photo_location = task['photo_location']
     if photo_location:
-        # Check if it is a new base64 string or an existing image path
-        if photo_location.startswith('data:image') or ',' in photo_location or len(photo_location) > 200:
+        if isinstance(photo_location, str) and (photo_location.startswith('data:image') or ',' in photo_location or len(photo_location) > 200):
             fn = save_base64_image(photo_location, 'location')
-            if fn:
-                final_photo_location = fn
+            if not fn:
+                return jsonify({'message': 'Invalid or oversized location photo'}), 400
+            final_photo_location = fn
+        elif photo_location == task['photo_location']:
+            final_photo_location = task['photo_location']
         else:
-            final_photo_location = photo_location
+            return jsonify({'message': 'Invalid photo_location value'}), 400
     elif 'photo_location' in data and data['photo_location'] is None:
         final_photo_location = None
-        
+
     assignee_changed = str(worker_id) != str(task['worker_id'])
     supervisor_changed = str(supervisor_id) != str(task['supervisor_id'])
 
     db.execute(
         "UPDATE tasks SET protocol_id = ?, worker_id = ?, supervisor_id = ?, node_id = ?, status = ?, notes = ?, photo_location = ? WHERE id = ?",
-        (protocol_id, worker_id, supervisor_id, node_id, status or task['status'], notes or task['notes'], final_photo_location, task_id)
+        (protocol_id, worker_id, supervisor_id, node_id, final_status, final_notes, final_photo_location, task_id)
     )
     log_audit(current_user['id'], current_user['username'], current_user['role'], 'EDIT_TASK', f"Edited task {task_id}")
     db.commit()
@@ -1598,32 +1984,36 @@ def task_edit_delete(task_id):
     return jsonify({'message': 'Task updated successfully'})
 
 @app.route('/api/tasks/<int:task_id>/status', methods=['POST'])
-@login_required(['worker', 'supervisor', 'coordinator'])
+@login_required(['worker', 'supervisor', 'coordinator'], permission='tasks')
 def task_status_update(task_id):
     db = get_db()
     current_user = get_current_user()
-    
-    data = request.json or {}
-    status = data.get('status')
-    
+
+    data = _get_json_body()
+    status = _clean_str(data.get('status'))
+
     task = db.execute("SELECT * FROM tasks WHERE id = ? AND worker_id = ?", (task_id, current_user['id'])).fetchone()
     if not task:
         return jsonify({'message': 'Task not found or unauthorized'}), 404
-        
+
     now = datetime.datetime.now().isoformat()
-    
+
     if status == 'accepted' and task['status'] in ['assigned', 'rejected']:
-        db.execute("UPDATE tasks SET status = 'accepted' WHERE id = ?", (task_id,))
+        db.execute("UPDATE tasks SET status = 'accepted', rejection_reason = NULL, end_time = NULL WHERE id = ?", (task_id,))
     elif status == 'in_progress' and task['status'] == 'accepted':
         photo_before_b64 = data.get('photo_before')
-        fn_before = save_base64_image(photo_before_b64, 'before') if photo_before_b64 else None
-        final_before = fn_before if fn_before else task['photo_before']
+        final_before = task['photo_before']
+        if photo_before_b64:
+            fn_before = save_base64_image(photo_before_b64, 'before')
+            if not fn_before:
+                return jsonify({'message': 'Invalid or oversized before photo'}), 400
+            final_before = fn_before
         db.execute("UPDATE tasks SET status = 'in_progress', start_time = ?, photo_before = ? WHERE id = ?", (now, final_before, task_id))
     elif status == 'accepted' and task['status'] == 'in_progress':
         db.execute("UPDATE tasks SET status = 'accepted' WHERE id = ?", (task_id,))
     else:
         return jsonify({'message': 'Invalid status transition'}), 400
-        
+
     log_audit(current_user['id'], current_user['username'], current_user['role'], 'UPDATE_TASK_STATUS', f"Task #{task_id} status updated to {status}")
     db.commit()
     return jsonify({'message': f'Task status updated to {status}'})
@@ -1631,47 +2021,77 @@ def task_status_update(task_id):
 # save_base64_image is now imported from utils.image_utils (with security validation)
 
 @app.route('/api/tasks/<int:task_id>/submit', methods=['POST'])
-@login_required(['worker', 'supervisor', 'coordinator'])
+@login_required(['worker', 'supervisor', 'coordinator'], permission='tasks')
 def task_submit(task_id):
     db = get_db()
     current_user = get_current_user()
-    
+
     task = db.execute("SELECT * FROM tasks WHERE id = ? AND worker_id = ?", (task_id, current_user['id'])).fetchone()
     if not task:
         return jsonify({'message': 'Task not found'}), 404
-        
-    data = request.json or {}
+
+    if task['status'] != 'in_progress':
+        return jsonify({'message': f"Task must be in_progress to submit (current status: {task['status']})"}), 400
+
+    data = _get_json_body()
     notes = data.get('notes')
     consumptions = data.get('consumptions', [])
     photo_before_b64 = data.get('photo_before')
     photo_after_b64 = data.get('photo_after')
-    
-    fn_before = save_base64_image(photo_before_b64, 'before')
-    fn_after = save_base64_image(photo_after_b64, 'after')
-    
-    final_before = fn_before if fn_before else task['photo_before']
-    final_after = fn_after if fn_after else task['photo_after']
-    
-    now = datetime.datetime.now().isoformat()
-    
-    db.execute("DELETE FROM task_consumptions WHERE task_id = ?", (task_id,))
-    
+
+    if not isinstance(consumptions, list):
+        return jsonify({'message': 'Consumptions must be a list'}), 400
+
+    # Validate all consumptions before mutating inventory or saving files
+    parsed_consumptions = []
+    totals_by_item = {}
     for c in consumptions:
+        if not isinstance(c, dict) or 'item_id' not in c or 'quantity' not in c:
+            return jsonify({'message': 'Each consumption entry must include item_id and quantity'}), 400
+        qty_used = _parse_finite_float(c.get('quantity'))
+        if qty_used is None or qty_used <= 0:
+            return jsonify({'message': 'Consumption quantity must be a positive finite number'}), 400
         item_id = c['item_id']
-        qty_used = float(c['quantity'])
-        
+        item_row = db.execute("SELECT id, name, stock, unit FROM inventory WHERE id = ? AND is_active = 1", (item_id,)).fetchone()
+        if not item_row:
+            return jsonify({'message': f'Inventory item #{item_id} not found or inactive'}), 400
+        totals_by_item[item_row['id']] = totals_by_item.get(item_row['id'], 0.0) + qty_used
+        parsed_consumptions.append((item_row['id'], qty_used))
+
+    for item_id, total_qty in totals_by_item.items():
+        item_row = db.execute("SELECT name, stock, unit FROM inventory WHERE id = ?", (item_id,)).fetchone()
+        if item_row['stock'] < total_qty:
+            return jsonify({'message': f"Insufficient stock for {item_row['name']} (available: {item_row['stock']} {item_row['unit']})"}), 400
+
+    final_before = task['photo_before']
+    if photo_before_b64:
+        fn_before = save_base64_image(photo_before_b64, 'before')
+        if not fn_before:
+            return jsonify({'message': 'Invalid or oversized before photo'}), 400
+        final_before = fn_before
+
+    final_after = task['photo_after']
+    if photo_after_b64:
+        fn_after = save_base64_image(photo_after_b64, 'after')
+        if not fn_after:
+            return jsonify({'message': 'Invalid or oversized after photo'}), 400
+        final_after = fn_after
+
+    now = datetime.datetime.now().isoformat()
+
+    db.execute("DELETE FROM task_consumptions WHERE task_id = ?", (task_id,))
+
+    for item_id, qty_used in parsed_consumptions:
         db.execute("UPDATE inventory SET stock = stock - ? WHERE id = ?", (qty_used, item_id))
-        
         db.execute(
             "INSERT INTO task_consumptions (task_id, item_id, quantity_used) VALUES (?, ?, ?)",
             (task_id, item_id, qty_used)
         )
-        
         db.execute(
             "INSERT INTO inventory_logs (item_id, task_id, quantity, user_id, notes) VALUES (?, ?, ?, ?, ?)",
             (item_id, task_id, -qty_used, current_user['id'], f"Consumed in task #{task_id}")
         )
-        
+
     db.execute(
         "UPDATE tasks SET status = 'pending_validation', notes = ?, end_time = ?, photo_before = ?, photo_after = ? WHERE id = ?",
         (notes, now, final_before, final_after, task_id)
@@ -1722,25 +2142,35 @@ def task_submit(task_id):
                 on_result=_waha_log_callback(current_user['id'], current_user['username'], current_user['role'], f'TASK_SUBMITTED #{task_id}')
             )
 
-    consumed_ids = [c['item_id'] for c in consumptions if float(c.get('quantity', 0)) > 0]
+    consumed_ids = [item_id for item_id, _ in parsed_consumptions]
     _notify_low_stock_if_needed(db, consumed_ids)
 
     return jsonify({'message': 'Task submitted for validation successfully'})
 
 @app.route('/api/tasks/<int:task_id>/validate', methods=['POST'])
-@login_required(['coordinator', 'supervisor', 'validator'])
+@login_required(['coordinator', 'supervisor', 'validator'], permission='tasks')
 def task_validate(task_id):
     db = get_db()
     current_user = get_current_user()
-    
+    if current_user['role'] not in ['coordinator', 'supervisor', 'validator']:
+        return jsonify({'message': 'Forbidden'}), 403
+
     task = db.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
     if not task:
         return jsonify({'message': 'Task not found'}), 404
-        
-    data = request.json or {}
+
+    if task['status'] != 'pending_validation':
+        return jsonify({'message': f"Task must be pending_validation to validate (current status: {task['status']})"}), 400
+
+    if task['worker_id'] == current_user['id'] and current_user['role'] != 'coordinator':
+        return jsonify({'message': 'You cannot validate a task assigned to yourself'}), 403
+
+    data = _get_json_body()
     approved = data.get('approved')
-    rejection_reason = data.get('rejection_reason', '')
-    
+    if not isinstance(approved, bool):
+        return jsonify({'message': 'Field "approved" must be a boolean (true or false)'}), 400
+    rejection_reason = _clean_str(data.get('rejection_reason'))
+
     if approved:
         db.execute("UPDATE tasks SET status = 'completed', rejection_reason = NULL WHERE id = ?", (task_id,))
         log_audit(current_user['id'], current_user['username'], current_user['role'], 'VALIDATE_TASK_APPROVE', f"Task #{task_id} approved by validation")
@@ -1748,7 +2178,7 @@ def task_validate(task_id):
     else:
         if not rejection_reason:
             return jsonify({'message': 'Rejection reason is required'}), 400
-            
+
         db.execute("UPDATE tasks SET status = 'rejected', rejection_reason = ? WHERE id = ?", (rejection_reason, task_id))
         log_audit(current_user['id'], current_user['username'], current_user['role'], 'VALIDATE_TASK_REJECT', f"Task #{task_id} rejected. Reason: {rejection_reason}")
         db.commit()
@@ -1839,7 +2269,7 @@ def audit_logs():
     return jsonify([dict(r) for r in rows])
 
 @app.route('/api/audit/export', methods=['GET'])
-@login_required(['coordinator'])
+@login_required(['coordinator'], permission='audit')
 def export_audit_logs():
     import openpyxl
     db = get_db()
@@ -1867,14 +2297,16 @@ def export_audit_logs():
     headers = ["Timestamp", "Actor", "Role", "Action Code", "Details"]
     ws.append(headers)
     for r in rows:
-        ws.append([r['created_at'], r['username'], r['role'].capitalize(), r['action'], r['details']])
+        ws.append(sanitize_excel_row([
+            r['created_at'], r['username'], (r['role'] or '').capitalize(), r['action'], r['details']
+        ]))
     style_excel_table(ws, len(headers))
 
     timestamp = datetime.datetime.now().strftime('%Y%m%d')
     return send_workbook(wb, f"Audit_Trail_{timestamp}.xlsx")
 
 @app.route('/api/reports/export', methods=['GET'])
-@login_required(['coordinator', 'supervisor'])
+@login_required(['coordinator', 'supervisor'], permission='reports')
 def export_reports_excel():
     import openpyxl
     from openpyxl.styles import Font, Alignment
@@ -1940,14 +2372,14 @@ def export_reports_excel():
         ws = wb.create_sheet(title=title)
         ws.append(headers)
         for row_vals in rows_iter:
-            ws.append(row_vals)
+            ws.append(sanitize_excel_row(row_vals))
         style_excel_table(ws, len(headers))
 
     timestamp = datetime.datetime.now().strftime('%Y%m%d')
     return send_workbook(wb, f"Sanitation_Report_{timestamp}.xlsx")
 
 @app.route('/api/inventory/export', methods=['GET'])
-@login_required(['coordinator', 'supervisor'])
+@login_required(['coordinator', 'supervisor'], permission='inventory')
 def export_inventory_catalog():
     import openpyxl
     db = get_db()
@@ -1959,9 +2391,11 @@ def export_inventory_catalog():
     headers = ["Product Name", "Category", "Current Stock", "Alert Threshold", "Unit", "Status"]
     ws.append(headers)
     for i in inv_rows:
-        is_low = i['stock'] < i['min_stock']
-        ws.append([i['name'], i['category'].capitalize(), i['stock'], i['min_stock'], i['unit'],
-                   "LOW STOCK ALERT" if is_low else "Optimal"])
+        is_low = i['stock'] <= i['min_stock']
+        ws.append(sanitize_excel_row([
+            i['name'], (i['category'] or '').capitalize(), i['stock'], i['min_stock'], i['unit'],
+            "LOW STOCK ALERT" if is_low else "Optimal"
+        ]))
         if is_low:
             ws.cell(row=ws.max_row, column=6).font = ALERT_FONT
     style_excel_table(ws, len(headers))
@@ -1970,7 +2404,7 @@ def export_inventory_catalog():
     return send_workbook(wb, f"Inventory_Catalog_{timestamp}.xlsx")
 
 @app.route('/api/inventory/logs/export', methods=['GET'])
-@login_required(['coordinator', 'supervisor'])
+@login_required(['coordinator', 'supervisor'], permission='inventory')
 def export_consumption_logs():
     import openpyxl
     db = get_db()
@@ -2004,27 +2438,43 @@ def export_consumption_logs():
     headers = ["Timestamp", "Product Name", "Quantity Consumed", "Unit", "Task ID", "Logged By", "Notes"]
     ws.append(headers)
     for r in rows:
-        ws.append([r['created_at'], r['item_name'], abs(r['quantity']), r['unit'], r['task_id'], r['user_name'] or 'System', r['notes']])
+        ws.append(sanitize_excel_row([
+            r['created_at'], r['item_name'], abs(r['quantity']), r['unit'], r['task_id'], r['user_name'] or 'System', r['notes']
+        ]))
     style_excel_table(ws, len(headers))
 
     timestamp = datetime.datetime.now().strftime('%Y%m%d')
     return send_workbook(wb, f"Consumption_Logs_{timestamp}.xlsx")
 
 @app.route('/api/tasks/export', methods=['GET'])
-@login_required(['coordinator', 'supervisor', 'validator'])
+@login_required(['coordinator', 'supervisor', 'validator'], permission='tasks')
 def export_tasks_excel():
     import openpyxl
     db = get_db()
     current_user = get_current_user()
-    rows = db.execute("""
-        SELECT t.*, p.name as protocol_name, w.name as worker_name, s.name as supervisor_name, fn.name as node_name
-        FROM tasks t
-        JOIN protocols p ON t.protocol_id = p.id
-        JOIN users w ON t.worker_id = w.id
-        JOIN users s ON t.supervisor_id = s.id
-        JOIN facility_nodes fn ON t.node_id = fn.id
-        ORDER BY t.id DESC
-    """).fetchall()
+    if current_user['role'] not in ['coordinator', 'supervisor', 'validator']:
+        return jsonify({'message': 'Forbidden'}), 403
+    if current_user['role'] == 'validator':
+        rows = db.execute("""
+            SELECT t.*, p.name as protocol_name, w.name as worker_name, s.name as supervisor_name, fn.name as node_name
+            FROM tasks t
+            JOIN protocols p ON t.protocol_id = p.id
+            JOIN users w ON t.worker_id = w.id
+            JOIN users s ON t.supervisor_id = s.id
+            JOIN facility_nodes fn ON t.node_id = fn.id
+            WHERE t.status = 'pending_validation'
+            ORDER BY t.id DESC
+        """).fetchall()
+    else:
+        rows = db.execute("""
+            SELECT t.*, p.name as protocol_name, w.name as worker_name, s.name as supervisor_name, fn.name as node_name
+            FROM tasks t
+            JOIN protocols p ON t.protocol_id = p.id
+            JOIN users w ON t.worker_id = w.id
+            JOIN users s ON t.supervisor_id = s.id
+            JOIN facility_nodes fn ON t.node_id = fn.id
+            ORDER BY t.id DESC
+        """).fetchall()
 
     wb = openpyxl.Workbook()
     ws = wb.active
@@ -2032,11 +2482,11 @@ def export_tasks_excel():
     headers = ["Task ID", "Protocol", "Area/Machine", "Worker", "Supervisor", "Status", "Start Time", "End Time", "Notes", "Rejection Reason"]
     ws.append(headers)
     for r in rows:
-        ws.append([
+        ws.append(sanitize_excel_row([
             r['id'], r['protocol_name'], r['node_name'], r['worker_name'],
             r['supervisor_name'], r['status'], r['start_time'] or '',
             r['end_time'] or '', r['notes'] or '', r['rejection_reason'] or ''
-        ])
+        ]))
     style_excel_table(ws, len(headers))
 
     timestamp = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
@@ -2070,12 +2520,24 @@ def _serialize_waha_settings(s: dict) -> dict:
     }
 
 
+def _require_waha_unlocked():
+    """Enforce server-side WAHA admin password lock; returns 423 response tuple if locked, else None."""
+    token = _get_bearer_token()
+    with SESSIONS_LOCK:
+        sess = ACTIVE_SESSIONS.get(token) if token else None
+        until = sess.get('waha_unlocked_until') if sess else None
+    if not until or datetime.datetime.now() >= until:
+        return jsonify({'message': 'WAHA settings are locked. Unlock with Admin password first.', 'locked': True}), 423
+    return None
+
+
 @app.route('/api/settings/waha/lock_status', methods=['GET'])
 @login_required(['coordinator'], permission='waha')
 def waha_lock_status_api():
-    token = request.headers.get('Authorization', '').replace('Bearer ', '').strip()
-    sess = ACTIVE_SESSIONS.get(token)
-    until = sess.get('waha_unlocked_until') if sess else None
+    token = _get_bearer_token()
+    with SESSIONS_LOCK:
+        sess = ACTIVE_SESSIONS.get(token) if token else None
+        until = sess.get('waha_unlocked_until') if sess else None
     now = datetime.datetime.now()
     unlocked = bool(until and now < until)
     remaining = int((until - now).total_seconds()) if unlocked else 0
@@ -2087,8 +2549,8 @@ def waha_lock_status_api():
 @limiter.limit('5 per 15 minutes')
 def waha_unlock_api():
     """Verify an Admin (Coordinator) password before allowing access to WAHA parameters."""
-    data = request.json or {}
-    password = data.get('password') or ''
+    data = _get_json_body()
+    password = data.get('password') if isinstance(data.get('password'), str) else ''
     if not password:
         return jsonify({'message': 'Admin password is required'}), 400
 
@@ -2102,10 +2564,11 @@ def waha_unlock_api():
         db.commit()
         return jsonify({'message': 'Incorrect Admin password'}), 403
 
-    token = request.headers.get('Authorization', '').replace('Bearer ', '').strip()
-    sess = ACTIVE_SESSIONS.get(token)
-    if sess is not None:
-        sess['waha_unlocked_until'] = datetime.datetime.now() + datetime.timedelta(minutes=15)
+    token = _get_bearer_token()
+    with SESSIONS_LOCK:
+        sess = ACTIVE_SESSIONS.get(token) if token else None
+        if sess is not None:
+            sess['waha_unlocked_until'] = datetime.datetime.now() + datetime.timedelta(minutes=15)
     log_audit(current_user['id'], current_user['username'], current_user['role'], 'WAHA_UNLOCKED', 'Unlocked WAHA parameters with admin password (15 min)')
     db.commit()
     return jsonify({'unlocked': True, 'seconds_remaining': 900, 'message': 'WAHA settings unlocked for 15 minutes'})
@@ -2114,10 +2577,11 @@ def waha_unlock_api():
 @app.route('/api/settings/waha/lock', methods=['POST'])
 @login_required(['coordinator'], permission='waha')
 def waha_lock_api():
-    token = request.headers.get('Authorization', '').replace('Bearer ', '').strip()
-    sess = ACTIVE_SESSIONS.get(token)
-    if sess is not None:
-        sess.pop('waha_unlocked_until', None)
+    token = _get_bearer_token()
+    with SESSIONS_LOCK:
+        sess = ACTIVE_SESSIONS.get(token) if token else None
+        if sess is not None:
+            sess.pop('waha_unlocked_until', None)
     return jsonify({'unlocked': False, 'message': 'WAHA settings locked'})
 
 
@@ -2130,32 +2594,46 @@ def waha_settings_api():
     if request.method == 'GET':
         return jsonify(_serialize_waha_settings(load_waha_settings(db)))
 
-    data = request.json or {}
+    lock_err = _require_waha_unlocked()
+    if lock_err is not None:
+        return lock_err
+
+    data = _get_json_body()
+    raw_url = _clean_str(data.get('waha_url')) or 'http://localhost:3000'
+    ok_url, clean_url = validate_waha_url(raw_url)
+    if not ok_url:
+        return jsonify({'message': clean_url}), 400
+
+    raw_session = _clean_str(data.get('waha_session')) or 'default'
+    ok_sess, clean_session = validate_waha_session(raw_session)
+    if not ok_sess:
+        return jsonify({'message': clean_session}), 400
+
     updates = {
         'waha_enabled': bool(data.get('waha_enabled', False)),
-        'waha_url': (data.get('waha_url') or 'http://localhost:3000').strip(),
-        'waha_session': (data.get('waha_session') or 'default').strip(),
-        'waha_default_country_code': (data.get('waha_default_country_code') or '').strip(),
+        'waha_url': clean_url,
+        'waha_session': clean_session,
+        'waha_default_country_code': _clean_str(data.get('waha_default_country_code')),
         'waha_notify_assigned': bool(data.get('waha_notify_assigned', True)),
         'waha_notify_submitted': bool(data.get('waha_notify_submitted', True)),
         'waha_notify_validated': bool(data.get('waha_notify_validated', True)),
         'waha_notify_low_stock': bool(data.get('waha_notify_low_stock', True)),
-        'waha_group_id': (data.get('waha_group_id') or '').strip(),
-        'waha_group_lang': (data.get('waha_group_lang') or 'en').strip() if (data.get('waha_group_lang') or 'en').strip() in ('en', 'fr', 'ar') else 'en',
+        'waha_group_id': _clean_str(data.get('waha_group_id')),
+        'waha_group_lang': _clean_str(data.get('waha_group_lang')) if _clean_str(data.get('waha_group_lang')) in ('en', 'fr', 'ar') else 'en',
         'waha_group_assigned': bool(data.get('waha_group_assigned', False)),
         'waha_group_submitted': bool(data.get('waha_group_submitted', False)),
         'waha_group_validated': bool(data.get('waha_group_validated', False)),
         'waha_group_low_stock': bool(data.get('waha_group_low_stock', False)),
-        'waha_tpl_assigned': data.get('waha_tpl_assigned', ''),
-        'waha_tpl_submitted': data.get('waha_tpl_submitted', ''),
-        'waha_tpl_validated_approved': data.get('waha_tpl_validated_approved', ''),
-        'waha_tpl_validated_rejected': data.get('waha_tpl_validated_rejected', ''),
-        'waha_tpl_low_stock': data.get('waha_tpl_low_stock', ''),
+        'waha_tpl_assigned': data.get('waha_tpl_assigned', '') if isinstance(data.get('waha_tpl_assigned', ''), str) else '',
+        'waha_tpl_submitted': data.get('waha_tpl_submitted', '') if isinstance(data.get('waha_tpl_submitted', ''), str) else '',
+        'waha_tpl_validated_approved': data.get('waha_tpl_validated_approved', '') if isinstance(data.get('waha_tpl_validated_approved', ''), str) else '',
+        'waha_tpl_validated_rejected': data.get('waha_tpl_validated_rejected', '') if isinstance(data.get('waha_tpl_validated_rejected', ''), str) else '',
+        'waha_tpl_low_stock': data.get('waha_tpl_low_stock', '') if isinstance(data.get('waha_tpl_low_stock', ''), str) else '',
     }
     if data.get('clear_api_key'):
         updates['waha_api_key'] = ''
     elif data.get('waha_api_key'):
-        updates['waha_api_key'] = data['waha_api_key'].strip()
+        updates['waha_api_key'] = _clean_str(data.get('waha_api_key'))
 
     saved = save_waha_settings(db, updates)
     log_audit(current_user['id'], current_user['username'], current_user['role'], 'UPDATE_WAHA_SETTINGS', f"Updated WAHA WhatsApp settings (enabled={saved['waha_enabled'] == '1'})")
@@ -2188,6 +2666,9 @@ def waha_status_api():
 @app.route('/api/settings/waha/session/start', methods=['POST'])
 @login_required(['coordinator'], permission='waha')
 def waha_start_session_api():
+    lock_err = _require_waha_unlocked()
+    if lock_err is not None:
+        return lock_err
     db = get_db()
     settings = load_waha_settings(db)
     res = start_waha_session(settings)
@@ -2197,6 +2678,9 @@ def waha_start_session_api():
 @app.route('/api/settings/waha/qr', methods=['GET'])
 @login_required(['coordinator'], permission='waha')
 def waha_qr_api():
+    lock_err = _require_waha_unlocked()
+    if lock_err is not None:
+        return lock_err
     db = get_db()
     settings = load_waha_settings(db)
     res = get_waha_qr(settings)
@@ -2206,6 +2690,9 @@ def waha_qr_api():
 @app.route('/api/settings/waha/groups', methods=['GET'])
 @login_required(['coordinator'], permission='waha')
 def waha_groups_api():
+    lock_err = _require_waha_unlocked()
+    if lock_err is not None:
+        return lock_err
     db = get_db()
     settings = load_waha_settings(db)
     res = list_waha_groups(settings)
@@ -2215,11 +2702,14 @@ def waha_groups_api():
 @app.route('/api/settings/waha/test', methods=['POST'])
 @login_required(['coordinator'], permission='waha')
 def waha_test_message_api():
+    lock_err = _require_waha_unlocked()
+    if lock_err is not None:
+        return lock_err
     db = get_db()
     current_user = get_current_user()
-    data = request.json or {}
-    phone = (data.get('phone') or '').strip()
-    message = (data.get('message') or 'Test message from Sanitation Operations (WAHA connected).').strip()
+    data = _get_json_body()
+    phone = _clean_str(data.get('phone'))
+    message = _clean_str(data.get('message')) or 'Test message from Sanitation Operations (WAHA connected).'
 
     if not phone:
         return jsonify({'message': 'Recipient WhatsApp phone number is required'}), 400
@@ -2251,12 +2741,22 @@ def email_settings_api():
     if request.method == 'GET':
         return jsonify(_serialize(load_email_settings(db)))
 
-    data = request.json or {}
+    data = _get_json_body()
+    smtp_host = _clean_str(data.get('smtp_host')) or 'smtp.gmail.com'
+    if any(ch.isspace() for ch in smtp_host):
+        return jsonify({'message': 'Invalid SMTP host'}), 400
+    try:
+        smtp_port = int(str(data.get('smtp_port') or '465').strip())
+        if not (1 <= smtp_port <= 65535):
+            raise ValueError()
+    except (TypeError, ValueError):
+        return jsonify({'message': 'SMTP port must be between 1 and 65535'}), 400
+
     updates = {
         'smtp_enabled': bool(data.get('smtp_enabled', False)),
-        'smtp_host': (data.get('smtp_host') or 'smtp.gmail.com').strip(),
-        'smtp_port': str(data.get('smtp_port') or '465').strip(),
-        'smtp_email': (data.get('smtp_email') or '').strip(),
+        'smtp_host': smtp_host,
+        'smtp_port': str(smtp_port),
+        'smtp_email': _clean_str(data.get('smtp_email')),
     }
     if data.get('clear_smtp_password'):
         updates['smtp_password'] = ''
@@ -2321,6 +2821,8 @@ def get_local_ip():
 # --- Application Startup ---
 if __name__ == '__main__':
     init_db()
+    # Start background backup scheduler thread only when running the server directly
+    threading.Thread(target=backup_scheduler, daemon=True).start()
     local_ip = get_local_ip()
     print("\n" + "=" * 60)
     print("   SANITISATION APP - LOCAL WI-FI ACCESS INFO")

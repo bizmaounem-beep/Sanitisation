@@ -76,8 +76,11 @@ const App = {
         const reader = new FileReader();
         reader.onload = (e) => {
             const container = document.getElementById(containerId);
-            container.innerHTML = `<img src="${e.target.result}" class="avatar-lg" style="border-radius:50%; object-fit:cover;">`;
-            document.getElementById(dataFieldId).value = e.target.result; // base64 string
+            if (container) {
+                container.innerHTML = `<img src="${e.target.result}" class="avatar-lg" style="border-radius:50%; object-fit:cover;">`;
+            }
+            const field = document.getElementById(dataFieldId);
+            if (field) field.value = e.target.result; // base64 string
         };
         reader.readAsDataURL(file);
     },
@@ -94,6 +97,8 @@ const App = {
         document.getElementById('profile-password').value = '';
         document.getElementById('profile-confirm-password').value = '';
         document.getElementById('profile-photo-data').value = '';
+        const profileFile = document.getElementById('profile-file');
+        if (profileFile) profileFile.value = '';
 
         document.getElementById('profile-avatar-container').innerHTML = this.renderAvatar(user, 'avatar-lg');
 
@@ -140,7 +145,7 @@ const App = {
 
         try {
             await API.updateEmailSettings(payload);
-            this.showToast('Gmail recovery settings saved', 'success');
+            this.showToast(i18n.t('toast_gmail_saved'), 'success');
             await this.loadEmailSettingsIntoUI();
         } catch (err) {
             this.showToast(err.message, 'error');
@@ -150,12 +155,12 @@ const App = {
     async handleSendTestEmail() {
         const email = (document.getElementById('profile-email')?.value || document.getElementById('smtp-email')?.value || '').trim();
         if (!email) {
-            this.showToast('Enter a Gmail address first', 'warning');
+            this.showToast(i18n.t('toast_enter_gmail_first'), 'warning');
             return;
         }
         try {
             const res = await API.sendTestEmail(email);
-            this.showToast(res.message || 'Test email sent', 'success');
+            this.showToast(res.message || i18n.t('toast_test_email_sent'), 'success');
         } catch (err) {
             this.showToast(err.message, 'error');
         }
@@ -172,7 +177,7 @@ const App = {
         const profile_image = document.getElementById('profile-photo-data').value;
 
         if (!username) {
-            this.showToast("Username cannot be empty", "error");
+            this.showToast(i18n.t('username_empty_error'), "error");
             return;
         }
 
@@ -263,16 +268,35 @@ const App = {
     },
 
     refreshSidebarUserInfo() {
-        const userSection = document.getElementById('sidebar-user-section');
-        if (!userSection || !this.state.currentUser) return;
         const u = this.state.currentUser;
-        userSection.innerHTML = `
-            ${this.renderAvatar(u, 'avatar-sm')}
-            <div style="display:flex; flex-direction:column; min-width:0;">
-                <div style="font-weight:500; font-size:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;"><bdi>${this.escapeHTML(u.name)}</bdi></div>
-                <div style="font-size:12px; color:var(--text-secondary);">${this.escapeHTML(i18n.t(u.role))}</div>
-            </div>
-        `;
+        if (!u) return;
+        const userSection = document.getElementById('sidebar-user-section');
+        if (userSection) {
+            userSection.innerHTML = `
+                ${this.renderAvatar(u, 'avatar-sm')}
+                <div style="display:flex; flex-direction:column; min-width:0; overflow:hidden;">
+                    <span style="font-weight:500; font-size:14px; color:var(--text-primary); text-overflow:ellipsis; overflow:hidden; white-space:nowrap;"><bdi>${this.escapeHTML(u.name)}</bdi></span>
+                    <span style="font-size:12px; color:var(--text-secondary); text-overflow:ellipsis; overflow:hidden; white-space:nowrap;"><bdi dir="ltr">@${this.escapeHTML(u.username)}</bdi></span>
+                </div>
+            `;
+        }
+        const headerBadge = document.getElementById('header-user-badge');
+        if (headerBadge) {
+            headerBadge.className = `user-badge user-role-${this.escapeHTML(u.role)} flex-gap-12`;
+            headerBadge.innerHTML = `
+                ${this.renderAvatar(u, 'avatar-sm')}
+                <span><bdi>${this.escapeHTML(u.name)}</bdi> (${this.escapeHTML(i18n.t(u.role))})</span>
+            `;
+        }
+    },
+
+    refreshSidebarMenu() {
+        this.ALL_SCREEN_KEYS.forEach(key => {
+            const el = document.getElementById(`menu-${key}`);
+            if (el) {
+                el.style.display = this.hasScreenPermission(key) ? 'block' : 'none';
+            }
+        });
     },
 
     setupInactivityTracker() {
@@ -296,8 +320,8 @@ const App = {
                 const elapsedMs = Date.now() - this.state.lastActivity;
                 const timeoutMs = 15 * 60 * 1000; // 15 minutes
                 if (elapsedMs > timeoutMs) {
-                    this.showToast('Session expired due to inactivity.', 'warning');
                     this.showLoginPortal();
+                    this.showToast(i18n.t('session_expired_inactivity'), 'warning');
                 }
             }
         }, 5000);
@@ -356,12 +380,24 @@ const App = {
             langDropdown.style.display = 'none';
         }
 
-        // Re-render current view to swap translatable keys
-        this.renderCurrentView();
+        // Re-render current view to swap translatable keys (only when logged in)
+        if (this.state.currentUser) {
+            this.renderCurrentView();
+        }
+    },
+
+    async handleLogout() {
+        await API.logout();
+        this.showLoginPortal();
     },
 
     // --- Auth Screens Management ---
     showLoginPortal() {
+        if (this.state.clockInterval) {
+            clearInterval(this.state.clockInterval);
+            this.state.clockInterval = null;
+        }
+        this.stopActiveWorkerTimerDisplay();
         this.state.currentUser = null;
         API.clearSession();
         // Clear remembered view so next login starts fresh at dashboard
@@ -373,6 +409,16 @@ const App = {
                 <div class="glass-panel login-card">
                     <div class="login-top-controls">
                         <button type="button" class="icon-btn" id="theme-toggle-btn" onclick="App.toggleTheme()" aria-label="Toggle theme"></button>
+                        <div class="lang-selector">
+                            <button type="button" class="lang-btn" id="lang-btn">
+                                ${Icons.globe(15)}<span>${i18n.currentLang.toUpperCase()}</span>
+                            </button>
+                            <div class="lang-dropdown" id="lang-dropdown">
+                                <div class="lang-option" onclick="App.setAppLanguage('en')">English</div>
+                                <div class="lang-option" onclick="App.setAppLanguage('fr')">Français</div>
+                                <div class="lang-option" onclick="App.setAppLanguage('ar')">العربية</div>
+                            </div>
+                        </div>
                     </div>
                     <div class="login-header">
                         <div style="display: flex; justify-content: center; margin-bottom: 16px;">
@@ -386,11 +432,11 @@ const App = {
                     <form id="login-form-credentials" onsubmit="App.handleCredentialsLogin(event)">
                         <div class="form-group">
                             <label data-i18n="username">Username</label>
-                            <input type="text" id="login-username" class="form-control" placeholder="Username" required>
+                            <input type="text" id="login-username" class="form-control" dir="ltr" data-i18n-placeholder="username" placeholder="Username" required>
                         </div>
                         <div class="form-group">
                             <label data-i18n="password">Password</label>
-                            <input type="password" id="login-password" class="form-control" placeholder="Password" required>
+                            <input type="password" id="login-password" class="form-control" data-i18n-placeholder="password" placeholder="Password" required>
                         </div>
                         <button type="submit" class="btn btn-primary" style="width: 100%; margin-top: 8px;" data-i18n="btn_login">Login</button>
                     </form>
@@ -401,6 +447,8 @@ const App = {
                 </div>
             </div>
             
+            <div id="toast-container" class="toast-container"></div>
+
             <!-- Account Recovery modal -->
             <div class="modal-backdrop" id="recovery-modal" style="display: none;">
                 <div class="glass-panel modal-content">
@@ -419,8 +467,8 @@ const App = {
                     <div id="recovery-step-coordinator" style="display: none;">
                         <form onsubmit="App.handleCoordinatorSendOtp(event)" style="margin-bottom:16px; padding-bottom:16px; border-bottom:1px solid var(--border-color);">
                             <div class="form-group">
-                                <label data-i18n="coord_recovery_id_label">Coordinator Username or Gmail</label>
-                                <input type="text" id="coord-rec-identifier" class="form-control" dir="ltr" required placeholder="Admin or name@gmail.com">
+                                <label data-i18n="coord_recovery_id_label">Username or Gmail</label>
+                                <input type="text" id="coord-rec-identifier" class="form-control" dir="ltr" required placeholder="username / name@gmail.com">
                             </div>
                             <div class="form-group">
                                 <label data-i18n="coord_recovery_channel_label">Send 6-Digit Code Via</label>
@@ -438,7 +486,7 @@ const App = {
                                 <input type="text" id="coord-rec-otp" class="form-control mono-num" dir="ltr" inputmode="numeric" maxlength="6" required placeholder="000000">
                             </div>
                             <div class="form-group">
-                                <label data-i18n="new_password">New Password (min 8 chars)</label>
+                                <label data-i18n="new_password">New Password</label>
                                 <input type="password" id="coord-rec-new-pwd" class="form-control" minlength="8" required>
                             </div>
                             <div class="form-group">
@@ -454,15 +502,15 @@ const App = {
                         <form onsubmit="App.handleRequestReset(event)">
                             <div class="form-group">
                                 <label data-i18n="username">Username</label>
-                                <input type="text" id="recover-req-username" class="form-control" required placeholder="username">
+                                <input type="text" id="recover-req-username" class="form-control" dir="ltr" required data-i18n-placeholder="recovery_username_placeholder" placeholder="Username">
                             </div>
                             <div class="form-group">
                                 <label data-i18n="name_label">Full Name</label>
-                                <input type="text" id="recover-req-name" class="form-control" required placeholder="Full Name">
+                                <input type="text" id="recover-req-name" class="form-control" required data-i18n-placeholder="recovery_name_placeholder" placeholder="Full Name">
                             </div>
                             <button type="submit" class="btn btn-primary" style="width: 100%; margin-top: 12px;" data-i18n="btn_submit_request">Submit Reset Request</button>
                             <div style="text-align: center; margin-top: 16px;">
-                                <a href="#" class="sidebar-link" style="font-size: 14px;" data-i18n="btn_have_reset_code" onclick="App.toggleRecoveryStep('verify')">I have a Reset Code</a>
+                                <a href="#" class="sidebar-link" style="display:inline-flex; font-size: 14px;" data-i18n="btn_have_reset_code" onclick="App.toggleRecoveryStep('verify')">I have a Reset Code</a>
                             </div>
                         </form>
                     </div>
@@ -472,19 +520,19 @@ const App = {
                         <form onsubmit="App.handleVerifyRecovery(event)">
                             <div class="form-group">
                                 <label data-i18n="username">Username</label>
-                                <input type="text" id="recover-username" class="form-control" required placeholder="username">
+                                <input type="text" id="recover-username" class="form-control" dir="ltr" required data-i18n-placeholder="recovery_username_placeholder" placeholder="Username">
                             </div>
                             <div class="form-group">
                                 <label data-i18n="name_label">Full Name</label>
-                                <input type="text" id="recover-name" class="form-control" required placeholder="Full Name">
+                                <input type="text" id="recover-name" class="form-control" required data-i18n-placeholder="recovery_name_placeholder" placeholder="Full Name">
                             </div>
                             <div class="form-group">
                                 <label data-i18n="reset_code_label">Reset Code</label>
-                                <input type="text" id="recover-reset-code" class="form-control" required data-i18n="reset_code_placeholder">
+                                <input type="text" id="recover-reset-code" class="form-control mono-num" dir="ltr" required data-i18n-placeholder="reset_code_placeholder">
                             </div>
                             <button type="submit" class="btn btn-primary" style="width: 100%; margin-top: 12px;" data-i18n="btn_verify">Verify Identity</button>
                             <div style="text-align: center; margin-top: 16px;">
-                                <a href="#" class="sidebar-link" style="font-size: 14px;" data-i18n="btn_request_reset_form" onclick="App.toggleRecoveryStep('request')">Request Reset Code</a>
+                                <a href="#" class="sidebar-link" style="display:inline-flex; font-size: 14px;" data-i18n="btn_request_reset_form" onclick="App.toggleRecoveryStep('request')">Request Reset Code</a>
                             </div>
                         </form>
                     </div>
@@ -535,7 +583,7 @@ const App = {
         if (!identifier) return;
         try {
             const res = await API.coordinatorForgotPassword(identifier, channel);
-            this.showToast(res.message || 'Verification code sent', 'success');
+            this.showToast(res.message || i18n.t('toast_otp_sent'), 'success');
         } catch (err) {
             this.showToast(err.message, 'error');
         }
@@ -549,11 +597,11 @@ const App = {
         const confirmPwd = document.getElementById('coord-rec-confirm-pwd')?.value || '';
 
         if (!identifier) {
-            this.showToast('Enter your Coordinator username or Gmail above first', 'warning');
+            this.showToast(i18n.t('toast_enter_coord_id'), 'warning');
             return;
         }
         if (pwd.length < 8) {
-            this.showToast('New password must be at least 8 characters long', 'error');
+            this.showToast(i18n.t('toast_password_min_8'), 'error');
             return;
         }
         if (pwd !== confirmPwd) {
@@ -562,7 +610,7 @@ const App = {
         }
         try {
             const res = await API.coordinatorResetPassword(identifier, otp, pwd);
-            this.showToast(res.message || 'Password reset successfully!', 'success');
+            this.showToast(res.message || i18n.t('password_reset_success'), 'success');
             document.getElementById('recovery-modal').style.display = 'none';
         } catch (err) {
             this.showToast(err.message, 'error');
@@ -756,7 +804,7 @@ const App = {
                         <a class="sidebar-link" id="nav-profile" onclick="App.openMyProfileModal()">
                             ${Icons.user(16)}<span data-i18n="menu_profile">My Profile</span>
                         </a>
-                        <a class="sidebar-link" onclick="App.showLoginPortal()">
+                        <a class="sidebar-link" onclick="App.handleLogout()">
                             ${Icons.logout(16)}<span data-i18n="nav_logout">Logout</span>
                         </a>
                     </div>
@@ -806,15 +854,15 @@ const App = {
             
             <!-- My Profile Modal -->
             <div class="modal-backdrop" id="profile-modal">
-                <div class="glass-panel modal-content" style="max-height:90vh; overflow-y:auto;">
+                <div class="glass-panel modal-content">
                     <div class="modal-header">
                         <h3 data-i18n="menu_profile">My Profile</h3>
                         <button class="modal-close" onclick="document.getElementById('profile-modal').style.display='none'">&times;</button>
                     </div>
                     <form onsubmit="App.handleUpdateProfile(event)">
-                        <div class="form-group" style="display:flex; flex-direction:column; align-items:center; gap:12px; margin-bottom:24px;">
+                        <div class="form-group" style="display:flex; flex-direction:column; align-items:center; gap:12px; margin-top:8px; margin-bottom:20px;">
                             <div id="profile-avatar-container"></div>
-                            <div class="photo-uploader-box" style="width:100%; max-width:200px; min-height:60px; padding:8px;" onclick="document.getElementById('profile-file').click()">
+                            <div class="photo-uploader-box" style="width:100%; max-width:200px; min-height:48px; padding:8px 12px;" onclick="document.getElementById('profile-file').click()">
                                 <span style="font-size:12px;" data-i18n="change_profile_img">Change Photo</span>
                             </div>
                             <input type="file" id="profile-file" style="display:none;" accept="image/*" onchange="App.handleUserPhotoUpload(this, 'profile-avatar-container', 'profile-photo-data')">
@@ -826,23 +874,25 @@ const App = {
                         </div>
                         <div class="form-group">
                             <label data-i18n="username">Username</label>
-                            <input type="text" id="profile-username" class="form-control" required>
+                            <input type="text" id="profile-username" class="form-control" dir="ltr" required>
+                        </div>
+                        <div class="form-grid-2">
+                            <div class="form-group">
+                                <label data-i18n="phone_label">WhatsApp Phone</label>
+                                <input type="tel" id="profile-phone" class="form-control" dir="ltr" placeholder="+212600000000">
+                            </div>
+                            <div class="form-group">
+                                <label data-i18n="email_label">Recovery Email (Gmail)</label>
+                                <input type="email" id="profile-email" class="form-control" dir="ltr" placeholder="name@gmail.com">
+                            </div>
                         </div>
                         <div class="form-group">
-                            <label data-i18n="phone_label">WhatsApp Phone</label>
-                            <input type="tel" id="profile-phone" class="form-control" dir="ltr" placeholder="+212600000000">
-                        </div>
-                        <div class="form-group">
-                            <label data-i18n="email_label">Recovery Email (Gmail)</label>
-                            <input type="email" id="profile-email" class="form-control" dir="ltr" placeholder="name@gmail.com">
-                        </div>
-                        <div class="form-group">
-                            <label data-i18n="password">New Password (leave blank to keep current)</label>
-                            <input type="password" id="profile-password" class="form-control" placeholder="new password">
+                            <label data-i18n="new_password_optional_label">New Password (leave blank to keep current)</label>
+                            <input type="password" id="profile-password" class="form-control" data-i18n-placeholder="new_password_placeholder" placeholder="New password">
                         </div>
                         <div class="form-group">
                             <label data-i18n="confirm_password">Confirm New Password</label>
-                            <input type="password" id="profile-confirm-password" class="form-control" placeholder="confirm new password">
+                            <input type="password" id="profile-confirm-password" class="form-control" data-i18n-placeholder="confirm_password_placeholder" placeholder="Confirm new password">
                         </div>
                         <button type="submit" class="btn btn-primary" style="width:100%;" data-i18n="btn_save">Save Changes</button>
                     </form>
@@ -877,7 +927,7 @@ const App = {
 
             <!-- Task Details Modal -->
             <div class="modal-backdrop" id="task-details-modal">
-                <div class="glass-panel modal-content" style="max-height:90vh; overflow-y:auto;">
+                <div class="glass-panel modal-content">
                     <div class="modal-header">
                         <h3 data-i18n="task_details_title">Sanitation Task Details</h3>
                         <button class="modal-close" onclick="document.getElementById('task-details-modal').style.display='none'">&times;</button>
@@ -887,13 +937,13 @@ const App = {
                         <div class="grid-2 form-group">
                             <div>
                                 <label data-i18n="upload_before">Photo Before</label>
-                                <div style="position:relative; width:100%; height:150px; background:#000; border-radius:10px; overflow:hidden;">
+                                <div style="position:relative; width:100%; height:150px; background:var(--bg-deep); border:1px solid var(--border-color); border-radius:10px; overflow:hidden;">
                                     <img id="details-preview-before" style="width:100%; height:100%; object-fit:cover;">
                                 </div>
                             </div>
                             <div>
                                 <label data-i18n="upload_after">Photo After</label>
-                                <div style="position:relative; width:100%; height:150px; background:#000; border-radius:10px; overflow:hidden;">
+                                <div style="position:relative; width:100%; height:150px; background:var(--bg-deep); border:1px solid var(--border-color); border-radius:10px; overflow:hidden;">
                                     <img id="details-preview-after" style="width:100%; height:100%; object-fit:cover;">
                                 </div>
                             </div>
@@ -902,19 +952,19 @@ const App = {
                         <!-- Material consumption -->
                         <div class="form-group">
                             <label style="font-weight:700;" data-i18n="recorded_consumptions">Quantities Consumed</label>
-                            <div id="details-consumptions-list" style="font-size:14px; background:hsla(222,47%,8%,0.4); padding:12px; border-radius:10px;"></div>
+                            <div id="details-consumptions-list" style="font-size:14px; background:var(--bg-raised); border:1px solid var(--border-color); padding:12px; border-radius:10px;"></div>
                         </div>
                         
                         <!-- Worker comments -->
                         <div class="form-group">
                             <label style="font-weight:700;" data-i18n="task_notes">Comments / Observations</label>
-                            <div id="details-worker-notes" style="font-size:14px; background:hsla(222,47%,8%,0.4); padding:12px; border-radius:10px; min-height:40px;"></div>
+                            <div id="details-worker-notes" style="font-size:14px; background:var(--bg-raised); border:1px solid var(--border-color); padding:12px; border-radius:10px; min-height:40px;"></div>
                         </div>
                         
                         <!-- Rejection Reason -->
                         <div class="form-group" id="details-rejection-container" style="display:none;">
                             <label style="font-weight:700; color:var(--danger);" data-i18n="rejection_reason">Rejection Reason</label>
-                            <div id="details-reject-reason" style="font-size:14px; background:hsla(0,100%,50%,0.1); border: 1px solid var(--danger); padding:12px; border-radius:10px; min-height:40px; color: var(--text-primary);"></div>
+                            <div id="details-reject-reason" style="font-size:14px; background:var(--danger-glow); border: 1px solid var(--danger); padding:12px; border-radius:10px; min-height:40px; color: var(--text-primary);"></div>
                         </div>
 
                         <div style="display:flex; justify-content:flex-end; margin-top:20px;">
@@ -1081,7 +1131,7 @@ const App = {
         const lp = this.getLocalizedTaskProtocol(t);
         const stepsHTML = (lp.steps && lp.steps.length > 0)
             ? `<ol style="margin:6px 0 0 0; padding-inline-start:20px; display:flex; flex-direction:column; gap:6px; font-size:13px; color:var(--text-primary);">${lp.steps.map(s => `<li>${this.escapeHTML(s)}</li>`).join('')}</ol>`
-            : `<div style="font-size:12px; color:var(--text-muted);">No steps defined.</div>`;
+            : `<div style="font-size:12px; color:var(--text-muted);" data-i18n="no_steps_defined">${this.escapeHTML(i18n.t('no_steps_defined'))}</div>`;
         const reqsHTML = (t.protocol_requirements && t.protocol_requirements.length > 0)
             ? `<div style="margin-top:12px;">
                     <div style="font-size:12px; font-weight:600; color:var(--text-secondary); margin-bottom:4px; display:flex; align-items:center; gap:6px;">${Icons.flask(13)} <span data-i18n="required_items">Required Chemicals &amp; Materials</span></div>
@@ -1094,8 +1144,8 @@ const App = {
         return `
             <div style="margin-top:14px; padding:14px; border-radius:var(--radius-md); background:var(--bg-raised); border:1px solid var(--border-strong);">
                 <div class="flex-between" style="margin-bottom:8px; gap:8px;">
-                    <div style="font-size:13px; font-weight:600; color:var(--accent); display:flex; align-items:center; gap:6px;">
-                        ${Icons.protocols(14)} <span data-i18n="select_protocol">Sanitation Protocol</span>
+                    <div style="font-size:13px; font-weight:600; color:var(--primary); display:flex; align-items:center; gap:6px;">
+                        ${Icons.protocols(14)} <span data-i18n="protocol_col">Sanitation Protocol</span>
                     </div>
                     <span class="mono-num" style="font-size:12px; color:var(--text-secondary); display:inline-flex; align-items:center; gap:4px;">
                         ${Icons.clock(13)} ${t.protocol_duration || 0} <span data-i18n="min_label">mins</span>
@@ -1116,7 +1166,7 @@ const App = {
         if (!this.hasScreenPermission(viewName)) {
             const fallback = this.ALL_SCREEN_KEYS.find(k => this.hasScreenPermission(k)) || 'tasks';
             if (fallback !== viewName) {
-                this.showToast('You do not have permission to access that screen.', 'warning');
+                this.showToast(i18n.t('permission_denied'), 'warning');
                 viewName = fallback;
             }
         }
@@ -1165,7 +1215,7 @@ const App = {
         const container = document.getElementById('view-content');
         container.innerHTML = `
             <div style="display:flex; justify-content:center; align-items:center; min-height:200px;">
-                <div class="timer-badge">Loading Dashboard Content...</div>
+                <div class="timer-badge">${this.escapeHTML(i18n.t('loading'))}</div>
             </div>
         `;
 
@@ -1200,9 +1250,9 @@ const App = {
                                         <tbody>
                                             ${pendingUsers.map(u => `
                                                 <tr>
-                                                    <td>${this.escapeHTML(u.name)}</td>
-                                                    <td>${this.escapeHTML(u.username)}</td>
-                                                    <td>
+                                                    <td data-label="${this.escapeHTML(i18n.t('name_label'))}"><bdi>${this.escapeHTML(u.name)}</bdi></td>
+                                                    <td data-label="${this.escapeHTML(i18n.t('username'))}"><bdi dir="ltr">${this.escapeHTML(u.username)}</bdi></td>
+                                                    <td data-label="${this.escapeHTML(i18n.t('action'))}">
                                                         <div class="flex-gap-12">
                                                             <button class="btn btn-success" style="padding:6px 12px; font-size:12px;" onclick="App.approveSupervisorAccess(${u.id}, true)" data-i18n="btn_approve_user">Approve</button>
                                                             <button class="btn btn-danger" style="padding:6px 12px; font-size:12px;" onclick="App.approveSupervisorAccess(${u.id}, false)" data-i18n="btn_reject_user">Reject</button>
@@ -1234,17 +1284,17 @@ const App = {
                                         <tbody>
                                             ${pendingResets.map(u => `
                                                 <tr>
-                                                     <td>
+                                                     <td data-label="${this.escapeHTML(i18n.t('name_label'))}">
                                                          <div class="flex-gap-12">
                                                              ${this.renderAvatar(u, 'avatar-sm')}
                                                              <div style="display:flex; flex-direction:column;">
-                                                                 <div style="font-weight:600;">${this.escapeHTML(u.name)}</div>
-                                                                 <div style="font-size:12px; color:var(--text-secondary);"><span class="user-role-${this.escapeHTML(u.role)}">${i18n.t(u.role)}</span></div>
+                                                                 <div style="font-weight:600;"><bdi>${this.escapeHTML(u.name)}</bdi></div>
+                                                                 <div style="font-size:12px; color:var(--text-secondary);"><span class="user-role-${this.escapeHTML(u.role)}">${this.escapeHTML(i18n.t(u.role))}</span></div>
                                                              </div>
                                                          </div>
                                                      </td>
-                                                     <td>@${this.escapeHTML(u.username)}</td>
-                                                     <td>
+                                                     <td data-label="${this.escapeHTML(i18n.t('username'))}"><bdi dir="ltr">@${this.escapeHTML(u.username)}</bdi></td>
+                                                     <td data-label="${this.escapeHTML(i18n.t('action'))}">
                                                          <button class="btn btn-secondary" style="padding:6px 12px; font-size:12px;" onclick="App.generateResetCodeFromRequest(${u.id})" data-i18n="btn_generate_reset">Reset Code</button>
                                                      </td>
                                                 </tr>
@@ -1269,8 +1319,8 @@ const App = {
                             <table id="waiting-tasks-table">
                                 <thead>
                                     <tr>
-                                        <th data-i18n="select_protocol">Protocol</th>
-                                        <th data-i18n="select_machine">Area/Machine</th>
+                                        <th data-i18n="protocol_col">Protocol</th>
+                                        <th data-i18n="location_col">Area / Machine</th>
                                         <th data-i18n="assignee">Worker</th>
                                         <th data-i18n="status">Status</th>
                                     </tr>
@@ -1286,10 +1336,10 @@ const App = {
                 } else {
                     waitingTasksHTML += waitingTasks.map(t => `
                                     <tr>
-                                        <td style="font-weight:600;"><bdi>${this.escapeHTML(this.getLocalizedTaskProtocol(t).name)}</bdi></td>
-                                        <td>${this.escapeHTML(t.node_name)}</td>
-                                        <td>${this.escapeHTML(t.worker_name || '')}</td>
-                                        <td><span class="status-badge badge-${t.status}">${i18n.t(`task_status_${t.status}`)}</span></td>
+                                        <td data-label="${this.escapeHTML(i18n.t('protocol_col'))}" style="font-weight:600;"><bdi>${this.escapeHTML(this.getLocalizedTaskProtocol(t).name)}</bdi></td>
+                                        <td data-label="${this.escapeHTML(i18n.t('location_col'))}"><bdi>${this.escapeHTML(t.node_name)}</bdi></td>
+                                        <td data-label="${this.escapeHTML(i18n.t('assignee'))}"><bdi>${this.escapeHTML(t.worker_name || '')}</bdi></td>
+                                        <td data-label="${this.escapeHTML(i18n.t('status'))}"><span class="status-badge badge-${this.escapeHTML(t.status)}">${this.escapeHTML(i18n.t(`task_status_${t.status}`))}</span></td>
                                     </tr>
                     `).join('');
                 }
@@ -1308,8 +1358,8 @@ const App = {
                             <table id="operating-tasks-table">
                                 <thead>
                                     <tr>
-                                        <th data-i18n="select_protocol">Protocol</th>
-                                        <th data-i18n="select_machine">Area/Machine</th>
+                                        <th data-i18n="protocol_col">Protocol</th>
+                                        <th data-i18n="location_col">Area / Machine</th>
                                         <th data-i18n="assignee">Worker</th>
                                         <th data-i18n="status">Status</th>
                                         <th data-i18n="task_timer">Duration</th>
@@ -1334,11 +1384,11 @@ const App = {
                         const displayElapsed = elapsedMins >= 0 ? `${elapsedMins} ${i18n.t('min_label')}` : `0 ${i18n.t('min_label')}`;
                         return `
                                     <tr>
-                                        <td style="font-weight:600;"><bdi>${this.escapeHTML(this.getLocalizedTaskProtocol(t).name)}</bdi></td>
-                                        <td>${this.escapeHTML(t.node_name)}</td>
-                                        <td>${this.escapeHTML(t.worker_name || '')}</td>
-                                        <td><span class="status-badge badge-${t.status}">${i18n.t(`task_status_${t.status}`)}</span></td>
-                                        <td>
+                                        <td data-label="${this.escapeHTML(i18n.t('protocol_col'))}" style="font-weight:600;"><bdi>${this.escapeHTML(this.getLocalizedTaskProtocol(t).name)}</bdi></td>
+                                        <td data-label="${this.escapeHTML(i18n.t('location_col'))}"><bdi>${this.escapeHTML(t.node_name)}</bdi></td>
+                                        <td data-label="${this.escapeHTML(i18n.t('assignee'))}"><bdi>${this.escapeHTML(t.worker_name || '')}</bdi></td>
+                                        <td data-label="${this.escapeHTML(i18n.t('status'))}"><span class="status-badge badge-${this.escapeHTML(t.status)}">${this.escapeHTML(i18n.t(`task_status_${t.status}`))}</span></td>
+                                        <td data-label="${this.escapeHTML(i18n.t('task_timer'))}">
                                             <span class="timer-badge timer-badge-green">
                                                 ${Icons.clock(14)} ${this.escapeHTML(displayElapsed)}
                                             </span>
@@ -1379,11 +1429,11 @@ const App = {
                                     <tbody>
                                         ${lowStockItems.map(item => `
                                             <tr>
-                                                <td style="font-weight:500; color:var(--danger);">${this.escapeHTML(item.name)}</td>
-                                                <td>${this.escapeHTML(i18n.t(item.category))}</td>
-                                                <td class="text-danger mono-num" style="font-weight:500;">${item.stock}</td>
-                                                <td class="mono-num">${item.min_stock}</td>
-                                                <td>${this.escapeHTML(item.unit)}</td>
+                                                <td data-label="${this.escapeHTML(i18n.t('name_label'))}" style="font-weight:500; color:var(--danger);"><bdi>${this.escapeHTML(item.name)}</bdi></td>
+                                                <td data-label="${this.escapeHTML(i18n.t('category'))}">${this.escapeHTML(i18n.t(item.category))}</td>
+                                                <td data-label="${this.escapeHTML(i18n.t('stock'))}" class="text-danger mono-num" style="font-weight:500;">${item.stock}</td>
+                                                <td data-label="${this.escapeHTML(i18n.t('min_stock'))}" class="mono-num">${item.min_stock}</td>
+                                                <td data-label="${this.escapeHTML(i18n.t('unit'))}">${this.escapeHTML(item.unit)}</td>
                                             </tr>
                                         `).join('')}
                                     </tbody>
@@ -1410,8 +1460,8 @@ const App = {
             } else if (role === 'worker') {
                 container.innerHTML = `
                     <div class="glass-panel">
-                        <h2>${this.escapeHTML(this.state.currentUser.name)} — <span data-i18n="nav_tasks">Sanitation Tasks</span></h2>
-                        <p style="color: var(--text-secondary); margin-top:8px;">Check your assigned sanitation schedule, record washdown evidence, and log material consumption.</p>
+                        <h2><bdi>${this.escapeHTML(this.state.currentUser.name)}</bdi> — <span data-i18n="nav_tasks">Sanitation Tasks</span></h2>
+                        <p style="color: var(--text-secondary); margin-top:8px;" data-i18n="worker_dashboard_desc">Check your assigned sanitation schedule, record washdown evidence, and log material consumption.</p>
                         <button class="btn btn-primary mt-24" onclick="App.switchView('tasks')" data-i18n="nav_tasks">Go to Tasks</button>
                     </div>
                 `;
@@ -1419,13 +1469,13 @@ const App = {
                 container.innerHTML = `
                     <div class="glass-panel">
                         <h2 data-i18n="validator">Maintenance Representative</h2>
-                        <p style="color: var(--text-secondary); margin-top:8px;">Review completed sanitation runs, inspect before and after photos, and record approval or rejection.</p>
+                        <p style="color: var(--text-secondary); margin-top:8px;" data-i18n="validator_dashboard_desc">Review completed sanitation runs, inspect before and after photos, and record approval or rejection.</p>
                         <button class="btn btn-primary mt-24" onclick="App.switchView('tasks')" data-i18n="nav_tasks">Go to Tasks</button>
                     </div>
                 `;
             }
         } catch (err) {
-            container.innerHTML = `<div class="glass-panel text-danger">Error loading dashboard: ${this.escapeHTML(err.message)}</div>`;
+            container.innerHTML = `<div class="glass-panel text-danger">${this.escapeHTML(i18n.t('error_loading_dashboard'))}: ${this.escapeHTML(err.message)}</div>`;
         }
         i18n.translateDOM();
     },
@@ -1433,7 +1483,7 @@ const App = {
     async approveSupervisorAccess(userId, approve) {
         try {
             await API.approveUser(userId, approve);
-            this.showToast(approve ? "Supervisor approved" : "Registration discarded");
+            this.showToast(approve ? i18n.t('toast_supervisor_approved') : i18n.t('toast_registration_rejected'));
             this.renderDashboardView();
         } catch (err) {
             this.showToast(err.message, 'error');
@@ -1531,7 +1581,7 @@ const App = {
                 </div>
 
                 <!-- Collapsible Add User Form -->
-                <div id="add-user-panel" style="display:none; margin-bottom:24px; padding:20px; background:hsla(222,47%,8%,0.4); border-radius:12px; border:1px solid var(--border-color);">
+                <div id="add-user-panel" style="display:none; margin-bottom:24px; padding:20px; background:var(--bg-raised); border-radius:12px; border:1px solid var(--border-color);">
                     <h4 data-i18n="btn_add" style="margin-bottom:16px;">Create User Account</h4>
                     <form onsubmit="App.handleCreateUser(event)">
                         <div class="form-group">
@@ -1540,9 +1590,9 @@ const App = {
                         </div>
                         <div class="form-group">
                             <label data-i18n="username">Username</label>
-                            <input type="text" id="user-username" class="form-control" required>
+                            <input type="text" id="user-username" class="form-control" dir="ltr" required>
                         </div>
-                        <div class="grid-2" style="gap:12px;">
+                        <div class="form-grid-2">
                             <div class="form-group">
                                 <label data-i18n="phone_label">WhatsApp Phone</label>
                                 <input type="tel" id="user-phone" class="form-control" dir="ltr" placeholder="+212600000000" required>
@@ -1577,7 +1627,7 @@ const App = {
 
                         <div style="display:flex; gap:12px;">
                             <button type="submit" class="btn btn-primary" style="flex:1;" data-i18n="btn_add">Add User</button>
-                            <button type="button" class="btn btn-secondary" style="flex:0 0 auto;" onclick="App.toggleAddUserPanel()">Cancel</button>
+                            <button type="button" class="btn btn-secondary" style="flex:0 0 auto;" onclick="App.toggleAddUserPanel()" data-i18n="btn_cancel">Cancel</button>
                         </div>
                     </form>
                 </div>
@@ -1594,7 +1644,7 @@ const App = {
                             </tr>
                         </thead>
                         <tbody>
-                            <tr><td colspan="4">Loading...</td></tr>
+                            <tr><td colspan="4" data-i18n="loading">Loading...</td></tr>
                         </tbody>
                     </table>
                 </div>
@@ -1602,9 +1652,9 @@ const App = {
 
             <!-- Edit User Modal -->
             <div class="modal-backdrop" id="edit-user-modal">
-                <div class="glass-panel modal-content" style="max-height:90vh; overflow-y:auto;">
+                <div class="glass-panel modal-content">
                     <div class="modal-header">
-                        <h3>Edit User Account</h3>
+                        <h3 data-i18n="edit_user_title">Edit User Account</h3>
                         <button class="modal-close" onclick="document.getElementById('edit-user-modal').style.display='none'">&times;</button>
                     </div>
                     <form onsubmit="App.handleUpdateUser(event)">
@@ -1615,9 +1665,9 @@ const App = {
                         </div>
                         <div class="form-group">
                             <label data-i18n="username">Username</label>
-                            <input type="text" id="edit-user-username" class="form-control" required>
+                            <input type="text" id="edit-user-username" class="form-control" dir="ltr" required>
                         </div>
-                        <div class="grid-2" style="gap:12px;">
+                        <div class="form-grid-2">
                             <div class="form-group">
                                 <label data-i18n="phone_label">WhatsApp Phone</label>
                                 <input type="tel" id="edit-user-phone" class="form-control" dir="ltr" placeholder="+212600000000" required>
@@ -1628,8 +1678,8 @@ const App = {
                             </div>
                         </div>
                         <div class="form-group">
-                            <label data-i18n="password">New Password (leave blank to keep current)</label>
-                            <input type="password" id="edit-user-password" class="form-control" placeholder="new password">
+                            <label data-i18n="new_password_optional_label">New Password (leave blank to keep current)</label>
+                            <input type="password" id="edit-user-password" class="form-control" data-i18n-placeholder="new_password_placeholder" placeholder="New password">
                         </div>
                         <div class="form-group">
                             <label data-i18n="type">User Role</label>
@@ -1678,16 +1728,16 @@ const App = {
                                 <div style="font-weight:500;"><bdi>${this.escapeHTML(u.name)}</bdi></div>
                                 <div style="font-size:12px; color:var(--text-secondary);">
                                     <bdi dir="ltr">@${this.escapeHTML(u.username)}</bdi>
-                                    ${u.phone ? ` · <span class="mono-num"><bdi dir="ltr">${this.escapeHTML(u.phone)}</bdi></span>` : ` · <span style="color:var(--warning);">No phone</span>`}
-                                    ${u.email ? ` · <bdi dir="ltr">${this.escapeHTML(u.email)}</bdi>` : ` · <span style="color:var(--warning);">No Gmail</span>`}
+                                    ${u.phone ? ` · <span class="mono-num"><bdi dir="ltr">${this.escapeHTML(u.phone)}</bdi></span>` : ` · <span style="color:var(--warning);">${this.escapeHTML(i18n.t('no_phone'))}</span>`}
+                                    ${u.email ? ` · <bdi dir="ltr">${this.escapeHTML(u.email)}</bdi>` : ` · <span style="color:var(--warning);">${this.escapeHTML(i18n.t('no_email'))}</span>`}
                                 </div>
                             </div>
                         </div>
                     </td>
-                    <td><span class="user-role-${this.escapeHTML(u.role)}">${this.escapeHTML(i18n.t(u.role))}</span></td>
-                    <td><span class="status-badge badge-${u.is_active ? 'active' : 'inactive'}">${u.is_active ? i18n.t('active') : i18n.t('inactive')}</span></td>
-                    <td>
-                        <div style="display:flex; gap:8px;">
+                    <td data-label="${this.escapeHTML(i18n.t('type'))}"><span class="user-role-${this.escapeHTML(u.role)}">${this.escapeHTML(i18n.t(u.role))}</span></td>
+                    <td data-label="${this.escapeHTML(i18n.t('status'))}"><span class="status-badge badge-${u.is_active ? 'active' : 'inactive'}">${this.escapeHTML(u.is_active ? i18n.t('active') : i18n.t('inactive'))}</span></td>
+                    <td data-label="${this.escapeHTML(i18n.t('action'))}">
+                        <div style="display:flex; gap:8px; flex-wrap:wrap;">
                             <button class="btn btn-secondary" style="padding:6px 12px; font-size:12px;" onclick="App.openEditUserModal(${u.id})" data-i18n="btn_edit">Edit</button>
                             ${u.is_active && u.username !== 'admin' ? `
                                 <button class="btn btn-danger" style="padding:6px 12px; font-size:12px;" onclick="App.deactivateUserAccount(${u.id})" data-i18n="btn_delete">Deactivate</button>
@@ -1836,7 +1886,7 @@ const App = {
 
             const defaultOpt = document.createElement('option');
             defaultOpt.value = '';
-            defaultOpt.textContent = `-- Select ${labelText} --`;
+            defaultOpt.textContent = `-- ${i18n.t('select_prefix')} ${labelText} --`;
             select.appendChild(defaultOpt);
 
             levelChildren.forEach(child => {
@@ -1895,7 +1945,7 @@ const App = {
 
         try {
             await API.createUser({ name, username, phone, email, password, role, permissions });
-            this.showToast("User account created successfully");
+            this.showToast(i18n.t('toast_user_created'));
             this.renderUsersView();
         } catch (err) {
             this.showToast(err.message, 'error');
@@ -1924,6 +1974,8 @@ const App = {
         }
 
         document.getElementById('edit-user-photo-data').value = '';
+        const editFile = document.getElementById('edit-user-file');
+        if (editFile) editFile.value = '';
         document.getElementById('edit-user-avatar-container').innerHTML = this.renderAvatar(user, 'avatar-lg');
 
         document.getElementById('edit-user-modal').style.display = 'flex';
@@ -1943,7 +1995,7 @@ const App = {
         const profile_image = document.getElementById('edit-user-photo-data').value;
 
         if (!username) {
-            this.showToast("Username cannot be empty", "error");
+            this.showToast(i18n.t('username_empty_error'), "error");
             return;
         }
 
@@ -1956,8 +2008,15 @@ const App = {
         }
 
         try {
-            await API.updateUser(id, payload);
-            this.showToast("User account updated successfully");
+            const res = await API.updateUser(id, payload);
+            if (this.state.currentUser && parseInt(id, 10) === this.state.currentUser.id) {
+                const updated = (res && res.user) ? res.user : { ...this.state.currentUser, name, username, phone, email, role, permissions };
+                this.state.currentUser = { ...this.state.currentUser, ...updated };
+                localStorage.setItem('sms_user', JSON.stringify(this.state.currentUser));
+                this.refreshSidebarUserInfo();
+                this.refreshSidebarMenu();
+            }
+            this.showToast(i18n.t('toast_user_updated'));
             document.getElementById('edit-user-modal').style.display = 'none';
             this.renderUsersView();
         } catch (err) {
@@ -1966,10 +2025,10 @@ const App = {
     },
 
     async deactivateUserAccount(userId) {
-        if (!confirm("Are you sure you want to deactivate this user account?")) return;
+        if (!confirm(i18n.t('confirm_deactivate_user'))) return;
         try {
             await API.deleteUser(userId);
-            this.showToast("User account deactivated");
+            this.showToast(i18n.t('toast_user_deactivated'));
             this.renderUsersView();
         } catch (err) {
             this.showToast(err.message, 'error');
@@ -1994,10 +2053,10 @@ const App = {
                     <p style="margin-top: 16px; color: var(--text-secondary);" data-i18n="reset_code_popup_body">
                         Please share this recovery reset code with the user (expires in 24 hours):
                     </p>
-                    <div style="font-size: 36px; font-weight: bold; letter-spacing: 4px; color: var(--primary-color); margin: 24px 0; background: rgba(255,255,255,0.05); padding: 12px; border-radius: 8px; border: 1px dashed var(--primary-color);">
-                        ${res.reset_code}
+                    <div class="mono-num" dir="ltr" style="font-size: 36px; font-weight: bold; letter-spacing: 4px; color: var(--primary); margin: 24px 0; background: var(--bg-raised); padding: 12px; border-radius: 8px; border: 1px dashed var(--primary);">
+                        ${this.escapeHTML(res.reset_code)}
                     </div>
-                    <button class="btn btn-primary" style="width: 100%;" onclick="document.getElementById('reset-code-popup-modal').style.display='none'">OK</button>
+                    <button class="btn btn-primary" style="width: 100%;" onclick="document.getElementById('reset-code-popup-modal').style.display='none'" data-i18n="ok_label">OK</button>
                 </div>
             `;
             modal.style.display = 'flex';
@@ -2031,7 +2090,7 @@ const App = {
             `;
             formHTML = `
                 <!-- Collapsible Add Facility Form -->
-                <div id="add-facility-panel" style="display:none; margin-bottom:24px; padding:20px; background:hsla(222,47%,8%,0.4); border-radius:12px; border:1px solid var(--border-color);">
+                <div id="add-facility-panel" style="display:none; margin-bottom:24px; padding:20px; background:var(--bg-raised); border-radius:12px; border:1px solid var(--border-color);">
                     <h4 data-i18n="btn_add" style="margin-bottom:16px;">Add Facility Element</h4>
                     <form onsubmit="App.handleCreateFacilityNode(event)">
                         <div class="form-group">
@@ -2051,7 +2110,7 @@ const App = {
                         <div class="form-group">
                             <label data-i18n="parent_node">Parent Node</label>
                             <select id="node-parent" class="form-control">
-                                <option value="">None (Top Facility)</option>
+                                <option value="" data-i18n="select_parent">Select Parent (Optional for Facility)</option>
                             </select>
                         </div>
                         <div class="form-group" id="node-assigned-protocol-group" style="display:none;">
@@ -2073,6 +2132,7 @@ const App = {
             `;
         }
 
+        const canEditFacility = role === 'coordinator';
         container.innerHTML = `
             <div class="glass-panel">
                 <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:16px;">
@@ -2083,7 +2143,7 @@ const App = {
                 ${formHTML}
                 
                 <div id="facility-tree-container" class="mt-24">
-                    Loading hierarchy...
+                    <span data-i18n="loading">Loading...</span>
                 </div>
             </div>
             
@@ -2091,18 +2151,18 @@ const App = {
             <div class="modal-backdrop" id="edit-node-modal">
                 <div class="glass-panel modal-content">
                     <div class="modal-header">
-                        <h3>Edit Facility Component</h3>
+                        <h3 data-i18n="${canEditFacility ? 'edit_facility_title' : 'view_facility_title'}">${canEditFacility ? 'Edit Facility Component' : 'Facility Component Details'}</h3>
                         <button class="modal-close" onclick="document.getElementById('edit-node-modal').style.display='none'">&times;</button>
                     </div>
                     <form onsubmit="App.handleUpdateFacilityNode(event)">
                         <input type="hidden" id="edit-node-id">
                         <div class="form-group">
                             <label data-i18n="name_label">Name</label>
-                            <input type="text" id="edit-node-name" class="form-control" required>
+                            <input type="text" id="edit-node-name" class="form-control" required ${canEditFacility ? '' : 'disabled'}>
                         </div>
                         <div class="form-group">
                             <label data-i18n="status">Status</label>
-                            <select id="edit-node-status" class="form-control">
+                            <select id="edit-node-status" class="form-control" ${canEditFacility ? '' : 'disabled'}>
                                 <option value="active" data-i18n="active">Active</option>
                                 <option value="inactive" data-i18n="inactive">Inactive</option>
                                 <option value="maintenance" data-i18n="maintenance">Maintenance</option>
@@ -2110,19 +2170,21 @@ const App = {
                         </div>
                         <div class="form-group" id="edit-node-protocol-group">
                             <label data-i18n="assigned_protocol">Assigned Protocol</label>
-                            <select id="edit-node-protocol" class="form-control">
+                            <select id="edit-node-protocol" class="form-control" ${canEditFacility ? '' : 'disabled'}>
                                 <option value="" data-i18n="no_protocol">None</option>
                             </select>
                         </div>
                         <div class="form-group">
                             <label data-i18n="description">Description</label>
-                            <textarea id="edit-node-desc" class="form-control" rows="2"></textarea>
+                            <textarea id="edit-node-desc" class="form-control" rows="2" ${canEditFacility ? '' : 'disabled'}></textarea>
                         </div>
                         <div class="flex-between">
-                            <button type="submit" class="btn btn-primary" data-i18n="btn_save">Save Changes</button>
-                            ${role === 'coordinator' ? `
+                            ${canEditFacility ? `
+                                <button type="submit" class="btn btn-primary" data-i18n="btn_save">Save Changes</button>
                                 <button type="button" class="btn btn-danger" onclick="App.deleteFacilityNode()" data-i18n="btn_delete">Delete Node</button>
-                            ` : ''}
+                            ` : `
+                                <button type="button" class="btn btn-secondary" style="width:100%;" onclick="document.getElementById('edit-node-modal').style.display='none'" data-i18n="btn_close">Close</button>
+                            `}
                         </div>
                     </form>
                 </div>
@@ -2153,20 +2215,20 @@ const App = {
             // Populate parent selects
             const parentSelect = document.getElementById('node-parent');
             if (parentSelect) {
-                parentSelect.innerHTML = '<option value="">None (Top Facility)</option>' +
-                    nodes.map(n => `<option value="${n.id}">${n.name} (${i18n.t(n.type)})</option>`).join('');
+                parentSelect.innerHTML = `<option value="" data-i18n="select_parent">${this.escapeHTML(i18n.t('select_parent'))}</option>` +
+                    nodes.map(n => `<option value="${n.id}">${this.escapeHTML(n.name)} (${this.escapeHTML(i18n.t(n.type))})</option>`).join('');
             }
 
             const protoSelect = document.getElementById('node-protocol');
             if (protoSelect) {
-                protoSelect.innerHTML = `<option value="" data-i18n="no_protocol">None</option>` +
-                    protocols.map(p => `<option value="${p.id}">${p.name}</option>`).join('');
+                protoSelect.innerHTML = `<option value="" data-i18n="no_protocol">${this.escapeHTML(i18n.t('no_protocol'))}</option>` +
+                    protocols.map(p => `<option value="${p.id}">${this.escapeHTML(this.getLocalizedProtocol(p).name)}</option>`).join('');
             }
 
             const editProtoSelect = document.getElementById('edit-node-protocol');
             if (editProtoSelect) {
-                editProtoSelect.innerHTML = `<option value="" data-i18n="no_protocol">None</option>` +
-                    protocols.map(p => `<option value="${p.id}">${p.name}</option>`).join('');
+                editProtoSelect.innerHTML = `<option value="" data-i18n="no_protocol">${this.escapeHTML(i18n.t('no_protocol'))}</option>` +
+                    protocols.map(p => `<option value="${p.id}">${this.escapeHTML(this.getLocalizedProtocol(p).name)}</option>`).join('');
             }
 
             // Build tree
@@ -2248,7 +2310,7 @@ const App = {
 
         try {
             await API.updateFacilityNode(id, { name, status, assigned_protocol_id, description });
-            this.showToast("Facility component updated");
+            this.showToast(i18n.t('toast_node_updated'));
             document.getElementById('edit-node-modal').style.display = 'none';
             this.loadFacilityDataAndRender();
         } catch (err) {
@@ -2262,7 +2324,7 @@ const App = {
 
         try {
             await API.deleteFacilityNode(id);
-            this.showToast("Facility component deleted");
+            this.showToast(i18n.t('toast_node_deleted'));
             document.getElementById('edit-node-modal').style.display = 'none';
             this.loadFacilityDataAndRender();
         } catch (err) {
@@ -2273,10 +2335,13 @@ const App = {
     // --- 4. Sanitation Protocols View ---
     async renderProtocolsView() {
         const container = document.getElementById('view-content');
+        const role = this.state.currentUser.role;
+        const canWriteProtocols = role === 'coordinator' || role === 'supervisor';
         container.innerHTML = `
             <div class="glass-panel">
                 <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:16px;">
                     <h3 data-i18n="protocol_title">Available Protocols</h3>
+                    ${canWriteProtocols ? `
                     <button
                         id="toggle-add-protocol-btn"
                         onclick="App.toggleAddProtocolPanel()"
@@ -2284,10 +2349,12 @@ const App = {
                         style="width:36px; height:36px; padding:0; font-size:22px; line-height:1; border-radius:50%; display:flex; align-items:center; justify-content:center; flex-shrink:0;"
                         title="Add New Protocol"
                     >+</button>
+                    ` : ''}
                 </div>
 
+                ${canWriteProtocols ? `
                 <!-- Collapsible Add Protocol Form -->
-                <div id="add-protocol-panel" style="display:none; margin-bottom:24px; padding:20px; background:hsla(222,47%,8%,0.4); border-radius:12px; border:1px solid var(--border-color);">
+                <div id="add-protocol-panel" style="display:none; margin-bottom:24px; padding:20px; background:var(--bg-raised); border-radius:12px; border:1px solid var(--border-color);">
                     <h4 id="protocol-form-title" data-i18n="btn_add" style="margin-bottom:16px;">Create Protocol Template</h4>
                     <form onsubmit="App.handleCreateProtocol(event)" id="protocol-form">
                         <input type="hidden" id="proto-id">
@@ -2303,19 +2370,19 @@ const App = {
                             <div style="display:flex; gap:4px; border-bottom:2px solid var(--border-color); margin-bottom:16px;">
                                 <button type="button" class="proto-lang-tab proto-lang-tab-active" data-tab="fr"
                                     onclick="App.switchProtoTab('fr')"
-                                    style="padding:8px 16px; background:none; border:none; color:var(--primary); font-weight:700; font-size:14px; cursor:pointer; border-bottom:2px solid var(--primary); margin-bottom:-2px;">🇫🇷 Français</button>
+                                    style="padding:8px 16px; background:none; border:none; color:var(--primary); font-weight:700; font-size:14px; cursor:pointer; border-bottom:2px solid var(--primary); margin-bottom:-2px;">FR — Français</button>
                                 <button type="button" class="proto-lang-tab" data-tab="en"
                                     onclick="App.switchProtoTab('en')"
-                                    style="padding:8px 16px; background:none; border:none; color:var(--text-secondary); font-weight:600; font-size:14px; cursor:pointer;">🇬🇧 English</button>
+                                    style="padding:8px 16px; background:none; border:none; color:var(--text-secondary); font-weight:600; font-size:14px; cursor:pointer;">EN — English</button>
                                 <button type="button" class="proto-lang-tab" data-tab="ar"
                                     onclick="App.switchProtoTab('ar')"
-                                    style="padding:8px 16px; background:none; border:none; color:var(--text-secondary); font-weight:600; font-size:14px; cursor:pointer;">🇸🇦 العربية</button>
+                                    style="padding:8px 16px; background:none; border:none; color:var(--text-secondary); font-weight:600; font-size:14px; cursor:pointer;">AR — العربية</button>
                             </div>
 
                             <!-- FR Tab -->
                             <div id="proto-tab-fr">
                                 <div class="form-group">
-                                    <label>🇫🇷 Nom du protocole <span style="color:var(--danger)">*</span></label>
+                                    <label>Nom du protocole (FR) <span style="color:var(--danger)">*</span></label>
                                     <input type="text" id="proto-name-fr" class="form-control" placeholder="ex: Désinfection quotidienne à l'alcool" required>
                                 </div>
                                 <div class="form-group">
@@ -2336,7 +2403,7 @@ const App = {
                             <!-- EN Tab (hidden by default) -->
                             <div id="proto-tab-en" style="display:none;">
                                 <div class="form-group">
-                                    <label>🇬🇧 Protocol Name <span style="color:var(--text-secondary); font-size:12px;">(optional)</span></label>
+                                    <label>Protocol Name (EN) <span style="color:var(--text-secondary); font-size:12px;">(optional)</span></label>
                                     <input type="text" id="proto-name" class="form-control" placeholder="e.g. Daily Alcohol Sanitization">
                                 </div>
                                 <div class="form-group">
@@ -2357,7 +2424,7 @@ const App = {
                             <!-- AR Tab (hidden by default, RTL) -->
                             <div id="proto-tab-ar" style="display:none;" dir="rtl">
                                 <div class="form-group">
-                                    <label>🇸🇦 اسم البروتوكول <span style="color:var(--text-secondary); font-size:12px;">(اختياري)</span></label>
+                                    <label>اسم البروتوكول (AR) <span style="color:var(--text-secondary); font-size:12px;">(اختياري)</span></label>
                                     <input type="text" id="proto-name-ar" class="form-control" placeholder="مثال: التعقيم اليومي بالكحول" style="text-align:right;">
                                 </div>
                                 <div class="form-group">
@@ -2366,8 +2433,8 @@ const App = {
                                 </div>
                                 <div class="form-group">
                                     <div class="flex-between">
-                                        <button type="button" class="btn btn-secondary" style="padding:4px 8px; font-size:12px;" onclick="App.addProtocolStepInput('ar')">+ إضافة خطوة</button>
                                         <label>خطوات التنفيذ</label>
+                                        <button type="button" class="btn btn-secondary" style="padding:4px 8px; font-size:12px;" onclick="App.addProtocolStepInput('ar')">+ إضافة خطوة</button>
                                     </div>
                                     <div id="protocol-steps-ar-container" style="margin-top:8px; display:flex; flex-direction:column; gap:8px;">
                                         <input type="text" class="form-control proto-step-ar-input" placeholder="الخطوة 1" style="text-align:right;">
@@ -2380,7 +2447,7 @@ const App = {
                         <div class="form-group">
                             <label data-i18n="required_items">Required Consumables/Chemicals</label>
                             <div id="protocol-reqs-container" style="display:flex; flex-direction:column; gap:8px; margin-top:8px;"></div>
-                            <button type="button" class="btn btn-secondary mt-12" style="padding:4px 8px; font-size:12px;" onclick="App.addProtocolReqInput()">+ Add Requirement</button>
+                            <button type="button" class="btn btn-secondary mt-12" style="padding:4px 8px; font-size:12px;" onclick="App.addProtocolReqInput()" data-i18n="add_requirement">+ Add Requirement</button>
                         </div>
 
                         <div style="display:flex; gap:12px;">
@@ -2389,9 +2456,10 @@ const App = {
                         </div>
                     </form>
                 </div>
+                ` : ''}
 
                 <div id="protocols-list-container" style="display:flex; flex-direction:column; gap:16px;">
-                    Loading...
+                    <span data-i18n="loading">Loading...</span>
                 </div>
             </div>
         `;
@@ -2449,10 +2517,10 @@ const App = {
             div.className = 'flex-gap-12';
             div.innerHTML = `
                 <select class="form-control proto-req-item" style="flex:2;" required>
-                    <option value="">-- Choose Product --</option>
-                    ${this.state.inventoryItems.map(i => `<option value="${i.id}" ${i.id == itemId ? 'selected' : ''}>${i.name} (${i.unit})</option>`).join('')}
+                    <option value="">${this.escapeHTML(i18n.t('choose_product'))}</option>
+                    ${this.state.inventoryItems.map(i => `<option value="${i.id}" ${i.id == itemId ? 'selected' : ''}>${this.escapeHTML(i.name)} (${this.escapeHTML(i.unit)})</option>`).join('')}
                 </select>
-                <input type="number" step="0.1" class="form-control proto-req-qty" style="flex:1;" placeholder="Qty" required value="${qty}">
+                <input type="number" step="0.1" class="form-control proto-req-qty" style="flex:1;" placeholder="${this.escapeHTML(i18n.t('qty_placeholder'))}" required value="${this.escapeHTML(qty)}">
                 <button type="button" class="btn btn-danger" style="padding:10px 14px;" onclick="this.parentElement.remove()">&times;</button>
             `;
             container.appendChild(div);
@@ -2466,9 +2534,11 @@ const App = {
             const listContainer = document.getElementById('protocols-list-container');
             const protocols = await API.getProtocols();
             this.state.protocols = protocols;
+            const role = this.state.currentUser.role;
+            const canWriteProtocols = role === 'coordinator' || role === 'supervisor';
 
             if (protocols.length === 0) {
-                listContainer.innerHTML = '<p style="color:var(--text-secondary);">No protocols defined.</p>';
+                listContainer.innerHTML = `<p style="color:var(--text-secondary);" data-i18n="no_protocols_defined">${this.escapeHTML(i18n.t('no_protocols_defined'))}</p>`;
                 return;
             }
 
@@ -2483,6 +2553,7 @@ const App = {
                     : (appLang === 'fr' && hasFr) ? 'fr'
                     : (appLang === 'en' && hasEn) ? 'en'
                     : (hasFr ? 'fr' : (hasEn ? 'en' : 'ar'));
+                const cardDir = defaultLang === 'ar' ? 'rtl' : 'ltr';
 
                 const activeStyle = 'padding:3px 9px; font-size:11px; font-weight:700; border-radius:6px; background:var(--primary-glow); color:var(--primary); border:1px solid var(--primary); cursor:pointer;';
                 const inactiveStyle = 'padding:3px 9px; font-size:11px; font-weight:700; border-radius:6px; background:transparent; color:var(--text-secondary); border:1px solid var(--border-color); cursor:pointer;';
@@ -2503,7 +2574,7 @@ const App = {
 
                 return `
                 <div class="glass-panel" id="proto-card-${p.id}"
-                    style="background:hsla(222, 47%, 8%, 0.4); padding:16px; position:relative;"
+                    style="background:var(--bg-raised); padding:16px; position:relative;"
                     data-name-fr="${this.escapeHTML(p.name_fr || '')}"
                     data-desc-fr="${this.escapeHTML(p.description_fr || '')}"
                     data-steps-fr="${encode(p.steps_fr)}"
@@ -2516,39 +2587,41 @@ const App = {
                     data-active-lang="${defaultLang}">
 
                     <div class="flex-between" style="align-items:flex-start; gap:12px;">
-                        <div id="proto-card-title-${p.id}" style="color:var(--info); font-size:16px; font-weight:700; flex:1;">
+                        <div id="proto-card-title-${p.id}" dir="${cardDir}" style="color:var(--info); font-size:16px; font-weight:700; flex:1;">
                             ${this.escapeHTML(initialName)}
                         </div>
                         <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
                             <div style="display:flex; gap:4px;">${langBtns}</div>
-                            <div class="mono-num" style="font-size:12px; color:var(--text-secondary); white-space:nowrap; display:inline-flex; align-items:center; gap:4px;">${Icons.clock(13)} ${p.estimated_duration} min</div>
+                            <div class="mono-num" style="font-size:12px; color:var(--text-secondary); white-space:nowrap; display:inline-flex; align-items:center; gap:4px;">${Icons.clock(13)} ${p.estimated_duration} <span data-i18n="min_label">${this.escapeHTML(i18n.t('min_label'))}</span></div>
                         </div>
                     </div>
 
-                    <p id="proto-card-desc-${p.id}" style="font-size:13px; color:var(--text-secondary); margin-top:8px;">
+                    <p id="proto-card-desc-${p.id}" dir="${cardDir}" style="font-size:13px; color:var(--text-secondary); margin-top:8px;">
                         ${this.escapeHTML(initialDesc)}
                     </p>
 
-                    <div id="proto-card-steps-${p.id}" style="margin-top:12px;">
-                        <span style="font-size:12px; font-weight:700; color:var(--primary);" data-i18n="steps">Steps:</span>
-                        <ol style="padding-inline-start:20px; font-size:12px; color:var(--text-primary); list-style-type:decimal;">
+                    <div id="proto-card-steps-${p.id}" dir="${cardDir}" style="margin-top:12px;">
+                        <span style="font-size:12px; font-weight:700; color:var(--primary);" data-i18n="steps">Steps</span>
+                        <ol style="padding-inline-start:20px; font-size:12px; color:var(--text-primary); list-style-type:decimal; margin-top:4px;">
                             ${(initialSteps || []).map(s => `<li>${this.escapeHTML(s)}</li>`).join('')}
                         </ol>
                     </div>
 
                     ${p.requirements.length > 0 ? `
                         <div style="margin-top:12px;">
-                            <span style="font-size:12px; font-weight:700; color:var(--success);" data-i18n="required_items">Required stock:</span>
-                            <ul style="margin-left:16px; font-size:12px; color:var(--text-secondary); list-style-type:disc;">
-                                ${p.requirements.map(r => `<li>${this.escapeHTML(r.item_name)}: <b>${r.quantity_required} ${r.unit}</b></li>`).join('')}
+                            <span style="font-size:12px; font-weight:700; color:var(--success);" data-i18n="required_items">Required stock</span>
+                            <ul style="margin-inline-start:16px; padding-inline-start:16px; font-size:12px; color:var(--text-secondary); list-style-type:disc; margin-top:4px;">
+                                ${p.requirements.map(r => `<li>${this.escapeHTML(r.item_name)}: <b style="color:var(--text-primary);">${r.quantity_required} ${this.escapeHTML(r.unit)}</b></li>`).join('')}
                             </ul>
                         </div>
                     ` : ''}
 
+                    ${canWriteProtocols ? `
                     <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:16px;">
-                        <button class="btn btn-secondary" style="padding:6px 12px; font-size:12px;" onclick="App.editProtocol(${p.id})">Edit</button>
-                        <button class="btn btn-danger" style="padding:6px 12px; font-size:12px;" onclick="App.deleteProtocol(${p.id})">Delete</button>
+                        <button class="btn btn-secondary" style="padding:6px 12px; font-size:12px;" onclick="App.editProtocol(${p.id})" data-i18n="btn_edit">Edit</button>
+                        <button class="btn btn-danger" style="padding:6px 12px; font-size:12px;" onclick="App.deleteProtocol(${p.id})" data-i18n="btn_delete">Delete</button>
                     </div>
+                    ` : ''}
                 </div>`;
             }).join('');
 
@@ -2568,14 +2641,14 @@ const App = {
         const titleEl = document.getElementById(`proto-card-title-${protoId}`);
         if (titleEl) {
             titleEl.textContent = card.dataset[`name${lang.charAt(0).toUpperCase() + lang.slice(1)}`] || '';
-            titleEl.style.direction = isRtl ? 'rtl' : 'ltr';
+            titleEl.dir = isRtl ? 'rtl' : 'ltr';
             titleEl.style.textAlign = isRtl ? 'right' : 'left';
         }
         // Update description
         const descEl = document.getElementById(`proto-card-desc-${protoId}`);
         if (descEl) {
             descEl.textContent = card.dataset[`desc${lang.charAt(0).toUpperCase() + lang.slice(1)}`] || '';
-            descEl.style.direction = isRtl ? 'rtl' : 'ltr';
+            descEl.dir = isRtl ? 'rtl' : 'ltr';
             descEl.style.textAlign = isRtl ? 'right' : 'left';
         }
         // Update steps
@@ -2583,10 +2656,10 @@ const App = {
         if (stepsEl) {
             let stepsArr = [];
             try { stepsArr = JSON.parse(card.dataset[`steps${lang.charAt(0).toUpperCase() + lang.slice(1)}`] || '[]'); } catch(e) {}
-            const listStyle = isRtl ? 'margin-right:16px; margin-left:0;' : 'margin-left:16px;';
+            stepsEl.dir = isRtl ? 'rtl' : 'ltr';
             stepsEl.innerHTML = `
-                <span style="font-size:12px; font-weight:700; color:var(--primary);">${isRtl ? 'الخطوات:' : lang === 'fr' ? 'Étapes:' : 'Steps:'}</span>
-                <ol style="${listStyle} font-size:12px; color:var(--text-primary); list-style-type:decimal;" dir="${isRtl ? 'rtl' : 'ltr'}">
+                <span style="font-size:12px; font-weight:700; color:var(--primary);">${isRtl ? 'الخطوات:' : lang === 'fr' ? 'Étapes :' : 'Steps:'}</span>
+                <ol style="padding-inline-start:20px; font-size:12px; color:var(--text-primary); list-style-type:decimal; margin-top:4px;" dir="${isRtl ? 'rtl' : 'ltr'}">
                     ${stepsArr.map(s => `<li>${this.escapeHTML(s)}</li>`).join('')}
                 </ol>`;
         }
@@ -2620,7 +2693,7 @@ const App = {
         const steps_ar = Array.from(document.querySelectorAll('.proto-step-ar-input')).map(i => i.value).filter(v => v.trim());
 
         if (!name_fr || !steps_fr.length || !estimated_duration) {
-            this.showToast('Le nom français et au moins une étape sont requis.', 'error');
+            this.showToast(i18n.t('toast_protocol_required_fr'), 'error');
             this.switchProtoTab('fr');
             return;
         }
@@ -2648,10 +2721,10 @@ const App = {
         try {
             if (id) {
                 await API.updateProtocol(id, payload);
-                this.showToast('Protocole mis à jour avec succès');
+                this.showToast(i18n.t('toast_protocol_updated'));
             } else {
                 await API.createProtocol(payload);
-                this.showToast('Protocole créé avec succès');
+                this.showToast(i18n.t('toast_protocol_created'));
             }
             this.resetProtocolForm();
             this.loadProtocolsDataAndRender();
@@ -2759,10 +2832,10 @@ const App = {
     },
 
     async deleteProtocol(protoId) {
-        if (!confirm("Are you sure you want to remove this protocol?")) return;
+        if (!confirm(i18n.t('confirm_delete_protocol'))) return;
         try {
             await API.deleteProtocol(protoId);
-            this.showToast("Protocol template removed");
+            this.showToast(i18n.t('toast_protocol_deleted'));
             this.loadProtocolsDataAndRender();
         } catch (err) {
             this.showToast(err.message, 'error');
@@ -2788,7 +2861,7 @@ const App = {
             `;
             formHTML = `
                 <!-- Collapsible Add Inventory Form -->
-                <div id="add-inventory-panel" style="display:none; margin-bottom:24px; padding:20px; background:hsla(222,47%,8%,0.4); border-radius:12px; border:1px solid var(--border-color);">
+                <div id="add-inventory-panel" style="display:none; margin-bottom:24px; padding:20px; background:var(--bg-raised); border-radius:12px; border:1px solid var(--border-color);">
                     <h4 data-i18n="btn_add" style="margin-bottom:16px;">Register Material / Product</h4>
                     <form onsubmit="App.handleCreateInventoryItem(event)">
                         <div class="form-group">
@@ -2842,14 +2915,14 @@ const App = {
                 ${formHTML}
                 
                 <!-- Search & Filters Toolbar -->
-                <div class="filters-bar" style="display:flex; gap:16px; flex-wrap:wrap; background:hsla(222,47%,8%,0.2); padding:16px; border-radius:12px; border:1px solid var(--border-color); margin-bottom:20px;">
-                    <div style="display:flex; gap:12px; flex:1; min-width:280px; flex-wrap:wrap;">
+                <div class="filters-bar" style="display:flex; gap:16px; flex-wrap:wrap; background:var(--bg-raised); padding:16px; border-radius:12px; border:1px solid var(--border-color); margin-bottom:20px;">
+                    <div style="display:flex; gap:12px; flex:1; min-width:240px; flex-wrap:wrap;">
                         <!-- Search input -->
-                        <div style="flex:2; min-width:200px;">
-                            <input type="text" id="inventory-search" class="form-control" placeholder="Search by product name..." oninput="App.filterInventoryList()" style="padding: 6px 12px; height: 38px;">
+                        <div style="flex:2; min-width:180px;">
+                            <input type="text" id="inventory-search" class="form-control" data-i18n-placeholder="search_product_placeholder" placeholder="Search by product name..." oninput="App.filterInventoryList()" style="padding: 6px 12px; height: 38px;">
                         </div>
                         <!-- Category Filter -->
-                        <div style="flex:1; min-width:200px;">
+                        <div style="flex:1; min-width:160px;">
                             <select id="inventory-filter-category" class="form-control" onchange="App.filterInventoryList()" style="padding: 6px 12px; height: 38px;">
                                 <option value="" data-i18n="filter_all_categories">All Categories</option>
                                 <option value="chemical" data-i18n="chemical">Chemical Product</option>
@@ -2858,7 +2931,7 @@ const App = {
                             </select>
                         </div>
                         <!-- Stock Level Filter -->
-                        <div style="flex:1; min-width:200px;">
+                        <div style="flex:1; min-width:160px;">
                             <select id="inventory-filter-stock" class="form-control" onchange="App.filterInventoryList()" style="padding: 6px 12px; height: 38px;">
                                 <option value="" data-i18n="filter_all_stocks">All Stock Levels</option>
                                 <option value="low" data-i18n="filter_low_stock_only">Low Stock Only</option>
@@ -2879,7 +2952,7 @@ const App = {
                             </tr>
                         </thead>
                         <tbody>
-                            <tr><td colspan="4">Loading...</td></tr>
+                            <tr><td colspan="4" data-i18n="loading">Loading...</td></tr>
                         </tbody>
                     </table>
                 </div>
@@ -2899,7 +2972,7 @@ const App = {
                             </tr>
                         </thead>
                         <tbody>
-                            <tr><td colspan="5">Loading logs...</td></tr>
+                            <tr><td colspan="5" data-i18n="loading">Loading...</td></tr>
                         </tbody>
                     </table>
                 </div>
@@ -2920,11 +2993,11 @@ const App = {
                         </div>
                         <div class="form-group">
                             <label data-i18n="qty_change">Quantity Change</label>
-                            <input type="number" step="0.1" id="adjust-item-qty" class="form-control" required placeholder="+50 or -10">
+                            <input type="number" step="0.1" id="adjust-item-qty" class="form-control" required placeholder="+50 / -10">
                         </div>
                         <div class="form-group">
                             <label data-i18n="notes">Reason for Adjustment</label>
-                            <input type="text" id="adjust-item-notes" class="form-control" placeholder="Restocking / Cleaning spill" required>
+                            <input type="text" id="adjust-item-notes" class="form-control" data-i18n-placeholder="adjust_notes_placeholder" placeholder="Restocking / Cleaning spill" required>
                         </div>
                         <button type="submit" class="btn btn-primary" data-i18n="btn_confirm">Apply Adjustment</button>
                     </form>
@@ -2950,7 +3023,7 @@ const App = {
         const filteredItems = items.filter(i => {
             const matchesQuery = i.name.toLowerCase().includes(query);
             const matchesCategory = category === '' || i.category === category;
-            const isLow = i.stock < i.min_stock;
+            const isLow = i.stock <= i.min_stock;
             const matchesStock = stockFilter === '' || 
                                  (stockFilter === 'low' && isLow) || 
                                  (stockFilter === 'optimal' && !isLow);
@@ -2965,20 +3038,20 @@ const App = {
         }
 
         tableBody.innerHTML = filteredItems.map(i => {
-            const isLow = i.stock < i.min_stock;
+            const isLow = i.stock <= i.min_stock;
             return `
-                <tr style="${isLow ? 'background: hsla(355, 85%, 58%, 0.15);' : ''}">
+                <tr style="${isLow ? 'background: var(--danger-glow);' : ''}">
                     <td>
-                        <div style="font-weight:600;">${this.escapeHTML(i.name)}</div>
-                        ${isLow ? `<span class="text-danger" style="font-size:11px; font-weight:700;"><span data-i18n="alert_low_stock">Low Stock</span>: < ${i.min_stock} ${this.escapeHTML(i.unit)}</span>` : ''}
+                        <div style="font-weight:600;"><bdi>${this.escapeHTML(i.name)}</bdi></div>
+                        ${isLow ? `<span class="text-danger" style="font-size:11px; font-weight:700;"><span data-i18n="alert_low_stock">Low Stock</span>: ≤ ${i.min_stock} ${this.escapeHTML(i.unit)}</span>` : ''}
                     </td>
-                    <td><span style="font-size:13px; color:var(--text-secondary);">${i18n.t(i.category)}</span></td>
-                    <td><span style="font-weight:bold; font-size:16px; color:var(--text-primary);">${i.stock} ${this.escapeHTML(i.unit)}</span></td>
-                    <td>
+                    <td data-label="${this.escapeHTML(i18n.t('category'))}"><span style="font-size:13px; color:var(--text-secondary);">${this.escapeHTML(i18n.t(i.category))}</span></td>
+                    <td data-label="${this.escapeHTML(i18n.t('stock'))}"><span class="mono-num" style="font-weight:bold; font-size:16px; color:var(--text-primary);">${i.stock} ${this.escapeHTML(i.unit)}</span></td>
+                    <td data-label="${this.escapeHTML(i18n.t('action'))}">
                         ${(role === 'coordinator' || role === 'supervisor') ? `
-                            <div style="display:flex; gap:8px;">
-                                <button class="btn btn-secondary" style="padding:6px 12px; font-size:12px;" onclick="App.openAdjustStockModal(${i.id})">Adjust</button>
-                                <button class="btn btn-danger" style="padding:6px 12px; font-size:12px;" onclick="App.deleteInventoryItem(${i.id})">Delete</button>
+                            <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                                <button class="btn btn-secondary" style="padding:6px 12px; font-size:12px;" onclick="App.openAdjustStockModal(${i.id})" data-i18n="btn_adjust">Adjust</button>
+                                <button class="btn btn-danger" style="padding:6px 12px; font-size:12px;" onclick="App.deleteInventoryItem(${i.id})" data-i18n="btn_delete">Delete</button>
                             </div>
                         ` : ''}
                     </td>
@@ -3000,13 +3073,13 @@ const App = {
             const logs = await API.getInventoryLogs();
             logsBody.innerHTML = logs.map(l => `
                 <tr>
-                    <td>${this.escapeHTML(l.item_name)}</td>
-                    <td class="text-${l.quantity < 0 ? 'danger' : 'success'}" style="font-weight:600;">
+                    <td data-label="${this.escapeHTML(i18n.t('name_label'))}"><bdi>${this.escapeHTML(l.item_name)}</bdi></td>
+                    <td data-label="${this.escapeHTML(i18n.t('log_quantity'))}" class="text-${l.quantity < 0 ? 'danger' : 'success'} mono-num" style="font-weight:600;">
                         ${l.quantity > 0 ? '+' : ''}${l.quantity} ${this.escapeHTML(l.unit)}
                     </td>
-                    <td>${this.escapeHTML(l.user_name || 'System')}</td>
-                    <td>${this.escapeHTML(l.notes || '')}</td>
-                    <td>${this.escapeHTML(new Date(l.created_at).toLocaleString(i18n.currentLang))}</td>
+                    <td data-label="${this.escapeHTML(i18n.t('log_user'))}"><bdi>${this.escapeHTML(l.user_name || i18n.t('system_label'))}</bdi></td>
+                    <td data-label="${this.escapeHTML(i18n.t('notes'))}"><bdi>${this.escapeHTML(l.notes || '')}</bdi></td>
+                    <td data-label="${this.escapeHTML(i18n.t('created_at'))}" class="mono-num">${this.escapeHTML(new Date(l.created_at).toLocaleString(i18n.currentLang))}</td>
                 </tr>
             `).join('');
 
@@ -3026,7 +3099,7 @@ const App = {
 
         try {
             await API.createInventoryItem({ name, category, stock, min_stock, unit });
-            this.showToast("Inventory item added successfully");
+            this.showToast(i18n.t('toast_inventory_added'));
             document.getElementById('inv-name').value = '';
             document.getElementById('inv-stock').value = '';
             document.getElementById('inv-min-stock').value = '';
@@ -3059,7 +3132,7 @@ const App = {
 
         try {
             await API.adjustStock(id, qty, notes);
-            this.showToast("Stock level adjusted");
+            this.showToast(i18n.t('toast_stock_adjusted'));
             document.getElementById('adjust-stock-modal').style.display = 'none';
             this.loadInventoryDataAndRender();
         } catch (err) {
@@ -3068,10 +3141,10 @@ const App = {
     },
 
     async deleteInventoryItem(itemId) {
-        if (!confirm("Remove this item from inventory?")) return;
+        if (!confirm(i18n.t('confirm_delete_inventory'))) return;
         try {
             await API.deleteInventoryItem(itemId);
-            this.showToast("Item deleted from inventory catalog");
+            this.showToast(i18n.t('toast_inventory_deleted'));
             this.loadInventoryDataAndRender();
         } catch (err) {
             this.showToast(err.message, 'error');
@@ -3097,7 +3170,7 @@ const App = {
             `;
             formHTML = `
                 <!-- Collapsible Add Task Form -->
-                <div id="add-task-panel" style="display:none; margin-bottom:24px; padding:20px; background:hsla(222,47%,8%,0.4); border-radius:12px; border:1px solid var(--border-color);">
+                <div id="add-task-panel" style="display:none; margin-bottom:24px; padding:20px; background:var(--bg-raised); border-radius:12px; border:1px solid var(--border-color);">
                     <h4 data-i18n="btn_assign_task" style="margin-bottom:16px;">Create & Assign Sanitation Task</h4>
                     <form onsubmit="App.handleCreateTask(event)">
                         <!-- Dynamic Facility Cascade Container -->
@@ -3117,10 +3190,10 @@ const App = {
                             <select id="task-supervisor" class="form-control" required></select>
                         </div>
                         <div class="form-group">
-                            <label>Location Image (Optional photo to guide worker)</label>
+                            <label data-i18n="location_image_label">Location Image (Optional photo to guide worker)</label>
                             <div class="photo-uploader-box" onclick="document.getElementById('task-location-file').click()" style="min-height: 100px; padding: 16px;">
                                 ${Icons.camera(20)}
-                                <span style="font-size:12px; color:var(--text-secondary);">Upload Location Photo</span>
+                                <span style="font-size:12px; color:var(--text-secondary);" data-i18n="upload_location_photo">Upload Location Photo</span>
                                 <img id="task-location-preview" class="photo-preview-img" style="display:none;">
                             </div>
                             <input type="file" id="task-location-file" style="display:none;" accept="image/*" capture="environment" onchange="App.handlePhotoUpload(this, 'task-location-preview', 'task-location-data')">
@@ -3150,13 +3223,13 @@ const App = {
                 ${formHTML}
                 
                 <div id="tasks-list-container" style="display:flex; flex-direction:column; gap:16px;">
-                    Loading tasks...
+                    <span data-i18n="loading">Loading...</span>
                 </div>
             </div>
             
             <!-- Complete Task Dialog Modal -->
             <div class="modal-backdrop" id="task-completion-modal">
-                <div class="glass-panel modal-content" style="max-height:90vh; overflow-y:auto;">
+                <div class="glass-panel modal-content">
                     <div class="modal-header">
                         <h3 data-i18n="btn_complete">Complete Task</h3>
                         <button class="modal-close" onclick="App.closeTaskCompletionModal()">&times;</button>
@@ -3195,7 +3268,7 @@ const App = {
                         <div class="grid-2 form-group">
                             <div>
                                 <label data-i18n="upload_before">Photo Before</label>
-                                <div style="position:relative; width:100%; height:150px; background:#000; border-radius:10px; overflow:hidden;">
+                                <div style="position:relative; width:100%; height:150px; background:var(--bg-deep); border:1px solid var(--border-color); border-radius:10px; overflow:hidden;">
                                     <img id="completion-preview-before" style="width:100%; height:100%; object-fit:cover;">
                                 </div>
                             </div>
@@ -3214,7 +3287,7 @@ const App = {
                         <!-- Remarks -->
                         <div class="form-group">
                             <label data-i18n="task_notes">Comments / Observations</label>
-                            <textarea id="complete-task-notes" class="form-control" rows="2" placeholder="Describe operations..."></textarea>
+                            <textarea id="complete-task-notes" class="form-control" rows="2" data-i18n-placeholder="describe_operations_placeholder" placeholder="Describe operations..."></textarea>
                         </div>
                         
                         <button type="submit" class="btn btn-primary" style="width:100%;" data-i18n="btn_complete">Complete & Log Task</button>
@@ -3234,32 +3307,32 @@ const App = {
                         
                         <div class="grid-2 form-group">
                             <div>
-                                <label>Photo Before Cleaning</label>
-                                <div style="position:relative; width:100%; height:150px; background:#000; border-radius:10px; overflow:hidden;">
+                                <label data-i18n="upload_before">Photo Before Cleaning</label>
+                                <div style="position:relative; width:100%; height:150px; background:var(--bg-deep); border:1px solid var(--border-color); border-radius:10px; overflow:hidden;">
                                     <img id="validate-preview-before" style="width:100%; height:100%; object-fit:cover;">
                                 </div>
                             </div>
                             <div>
-                                <label>Photo After Cleaning</label>
-                                <div style="position:relative; width:100%; height:150px; background:#000; border-radius:10px; overflow:hidden;">
+                                <label data-i18n="upload_after">Photo After Cleaning</label>
+                                <div style="position:relative; width:100%; height:150px; background:var(--bg-deep); border:1px solid var(--border-color); border-radius:10px; overflow:hidden;">
                                     <img id="validate-preview-after" style="width:100%; height:100%; object-fit:cover;">
                                 </div>
                             </div>
                         </div>
                         
                         <div class="form-group">
-                            <label>Product Consumed</label>
-                            <div id="validate-consumptions-list" style="font-size:14px; background:hsla(222,47%,8%,0.4); padding:12px; border-radius:10px;"></div>
+                            <label data-i18n="recorded_consumptions">Product Consumed</label>
+                            <div id="validate-consumptions-list" style="font-size:14px; background:var(--bg-raised); border:1px solid var(--border-color); padding:12px; border-radius:10px;"></div>
                         </div>
                         
                         <div class="form-group">
-                            <label>Worker Comments</label>
-                            <div id="validate-worker-notes" style="font-size:14px; background:hsla(222,47%,8%,0.4); padding:12px; border-radius:10px; min-height:40px;"></div>
+                            <label data-i18n="task_notes">Worker Comments</label>
+                            <div id="validate-worker-notes" style="font-size:14px; background:var(--bg-raised); border:1px solid var(--border-color); padding:12px; border-radius:10px; min-height:40px;"></div>
                         </div>
                         
                         <div class="form-group" id="rejection-reason-container" style="display:none;">
                             <label data-i18n="rejection_reason">Rejection Reason</label>
-                            <textarea id="validate-reject-reason" class="form-control" rows="2" placeholder="Write details why it failed..."></textarea>
+                            <textarea id="validate-reject-reason" class="form-control" rows="2" data-i18n-placeholder="rejection_reason_placeholder" placeholder="Write details why it failed..."></textarea>
                         </div>
                         
                         <div class="flex-between">
@@ -3273,9 +3346,9 @@ const App = {
 
             <!-- Edit Task Modal -->
             <div class="modal-backdrop" id="edit-task-modal">
-                <div class="glass-panel modal-content" style="max-height:90vh; overflow-y:auto; max-width: 500px; width: 100%;">
+                <div class="glass-panel modal-content">
                     <div class="modal-header">
-                        <h3>Edit Sanitation Task</h3>
+                        <h3 data-i18n="edit_task_title">Edit Sanitation Task</h3>
                         <button class="modal-close" onclick="App.closeEditTaskModal()">&times;</button>
                     </div>
                     <form onsubmit="App.handleSubmitEditTask(event)">
@@ -3309,13 +3382,13 @@ const App = {
                             </select>
                         </div>
                         <div class="form-group">
-                            <label>Location Image (Photo to guide worker)</label>
+                            <label data-i18n="location_image_label">Location Image (Photo to guide worker)</label>
                             <div style="margin-bottom:8px;">
                                 <img id="edit-location-preview-existing" style="max-width:150px; max-height:100px; display:none; border-radius:8px; border:1px solid var(--border-color); object-fit: cover;">
                             </div>
                             <div class="photo-uploader-box" onclick="document.getElementById('edit-task-location-file').click()" style="min-height: 100px; padding: 16px;">
                                 ${Icons.camera(20)}
-                                <span style="font-size:12px; color:var(--text-secondary);">Upload New Location Photo</span>
+                                <span style="font-size:12px; color:var(--text-secondary);" data-i18n="upload_new_location_photo">Upload New Location Photo</span>
                                 <img id="edit-location-preview" class="photo-preview-img" style="display:none;">
                             </div>
                             <input type="file" id="edit-task-location-file" style="display:none;" accept="image/*" capture="environment" onchange="App.handlePhotoUpload(this, 'edit-location-preview', 'edit-task-location-data')">
@@ -3323,7 +3396,7 @@ const App = {
                         </div>
                         
                         <div style="display:flex; gap:12px; margin-top:20px;">
-                            <button type="submit" class="btn btn-primary" style="flex:1;">Save Changes</button>
+                            <button type="submit" class="btn btn-primary" style="flex:1;" data-i18n="btn_save">Save Changes</button>
                             <button type="button" class="btn btn-secondary" onclick="App.closeEditTaskModal()" data-i18n="btn_cancel">Cancel</button>
                         </div>
                     </form>
@@ -3332,9 +3405,9 @@ const App = {
 
             <!-- View Protocol Details Modal -->
             <div class="modal-backdrop" id="task-protocol-details-modal">
-                <div class="glass-panel modal-content" style="max-height:90vh; overflow-y:auto; max-width: 500px; width: 100%;">
+                <div class="glass-panel modal-content">
                     <div class="modal-header">
-                        <h3>Sanitation Protocol Details</h3>
+                        <h3 data-i18n="protocol_details_title">Sanitation Protocol Details</h3>
                         <button class="modal-close" onclick="document.getElementById('task-protocol-details-modal').style.display='none'">&times;</button>
                     </div>
                     <div style="display: flex; flex-direction: column; gap: 16px;">
@@ -3344,17 +3417,17 @@ const App = {
                         </div>
                         
                         <div class="form-group" style="margin: 0;">
-                            <label>${Icons.clock(14)} Estimated Duration</label>
+                            <label>${Icons.clock(14)} <span data-i18n="estimated_duration">Estimated Duration</span></label>
                             <div id="proto-modal-duration" class="mono-num" style="font-size:14px; color:var(--text-primary);"></div>
                         </div>
                         
                         <div class="form-group" style="margin: 0;">
-                            <label>${Icons.protocols(14)} Execution Steps</label>
+                            <label>${Icons.protocols(14)} <span data-i18n="steps">Execution Steps</span></label>
                             <div id="proto-modal-steps"></div>
                         </div>
                         
                         <div class="form-group" style="margin: 0;">
-                            <label>${Icons.flask(14)} Required Chemicals & Materials</label>
+                            <label>${Icons.flask(14)} <span data-i18n="required_items">Required Chemicals & Materials</span></label>
                             <div id="proto-modal-requirements"></div>
                         </div>
                         
@@ -3414,7 +3487,7 @@ const App = {
             this.state.tasks = tasks;
 
             if (tasks.length === 0) {
-                listContainer.innerHTML = 'No sanitation tasks logged.';
+                listContainer.innerHTML = `<div style="color:var(--text-secondary);" data-i18n="no_tasks_logged">${this.escapeHTML(i18n.t('no_tasks_logged'))}</div>`;
                 return;
             }
 
@@ -3462,12 +3535,12 @@ const App = {
                             </div>
                         `;
                     } else {
-                        actionButtonsHTML = `<button class="btn btn-secondary btn-sm" onclick="App.openTaskProtocolModal(${t.id})">${Icons.protocols(14)} View Protocol</button>`;
+                        actionButtonsHTML = `<button class="btn btn-secondary btn-sm" onclick="App.openTaskProtocolModal(${t.id})">${Icons.protocols(14)} <span data-i18n="view_protocol">View Protocol</span></button>`;
                     }
 
                     const locationImageHTML = t.photo_location ? `
                         <div style="margin-top:12px; display:flex; flex-direction:column; gap:6px;">
-                            <span class="task-meta-item" style="font-size:12px; color:var(--text-secondary);">${Icons.mapPin(13)} Place to clean</span>
+                            <span class="task-meta-item" style="font-size:12px; color:var(--text-secondary);">${Icons.mapPin(13)} <span data-i18n="place_to_clean">Place to clean</span></span>
                             <div style="position:relative; width:120px; height:80px; border-radius:6px; overflow:hidden; border:1px solid var(--border-color); background: var(--bg-deep); cursor:pointer;" onclick="App.showImageZoomModal('/static/uploads/${this.escapeHTML(t.photo_location)}')">
                                 <img src="/static/uploads/${this.escapeHTML(t.photo_location)}" style="width:100%; height:100%; object-fit:cover;">
                             </div>
@@ -3498,7 +3571,7 @@ const App = {
                             
                             ${t.consumptions && t.consumptions.length > 0 ? `
                                 <div style="margin-top:12px; font-size:12px;">
-                                    <span style="font-weight:700;">Consumed products:</span>
+                                    <span style="font-weight:700;" data-i18n="consumed_products">Consumed products</span>:
                                     <span style="color:var(--text-secondary);">${t.consumptions.map(c => ` ${this.escapeHTML(c.item_name)} (${c.quantity_used} ${this.escapeHTML(c.unit)})`).join(',')}</span>
                                 </div>
                             ` : ''}
@@ -3512,11 +3585,11 @@ const App = {
 
                 const activeTasksHTML = activeTasks.length > 0
                     ? activeTasks.map(renderSingleTask).join('')
-                    : '<div style="color:var(--text-secondary); font-size:14px; padding:12px 0;">No active tasks assigned to you.</div>';
+                    : `<div style="color:var(--text-secondary); font-size:14px; padding:12px 0;" data-i18n="no_active_tasks">${this.escapeHTML(i18n.t('no_active_tasks'))}</div>`;
 
                 const historyTasksHTML = historyTasks.length > 0
                     ? historyTasks.map(renderSingleTask).join('')
-                    : '<div style="color:var(--text-secondary); font-size:14px; padding:12px 0;">No tasks completed today yet.</div>';
+                    : `<div style="color:var(--text-secondary); font-size:14px; padding:12px 0;" data-i18n="no_history_today">${this.escapeHTML(i18n.t('no_history_today'))}</div>`;
 
                 listContainer.innerHTML = `
                     <h4 style="font-size:16px; font-weight:700; color:var(--text-primary); margin-bottom:8px;" data-i18n="active_tasks_header">Active Tasks</h4>
@@ -3558,19 +3631,19 @@ const App = {
 
                     if ((role === 'coordinator' || role === 'supervisor') && ['completed', 'pending_validation', 'rejected'].includes(t.status)) {
                         const space = actionButtonsHTML ? ' ' : '';
-                        actionButtonsHTML += `${space}<button class="btn btn-secondary" style="padding:6px 12px; font-size:12px;" onclick="App.openTaskDetailsModal(${t.id})">View Details</button>`;
+                        actionButtonsHTML += `${space}<button class="btn btn-secondary" style="padding:6px 12px; font-size:12px;" onclick="App.openTaskDetailsModal(${t.id})" data-i18n="view_details">View Details</button>`;
                     }
 
                     // Add Edit and Delete buttons for supervisor/coordinator
                     if (role === 'coordinator' || role === 'supervisor') {
                         const space = actionButtonsHTML ? ' ' : '';
-                        actionButtonsHTML += `${space}<button class="btn btn-secondary btn-sm" onclick="App.openEditTaskModal(${t.id})">${Icons.edit(13)} Edit</button>`;
-                        actionButtonsHTML += ` <button class="btn btn-danger btn-sm" onclick="App.handleDeleteTask(${t.id})">${Icons.trash(13)} Delete</button>`;
+                        actionButtonsHTML += `${space}<button class="btn btn-secondary btn-sm" onclick="App.openEditTaskModal(${t.id})">${Icons.edit(13)} <span data-i18n="btn_edit">Edit</span></button>`;
+                        actionButtonsHTML += ` <button class="btn btn-danger btn-sm" onclick="App.handleDeleteTask(${t.id})">${Icons.trash(13)} <span data-i18n="btn_delete">Delete</span></button>`;
                     }
 
                     const locationImageHTML = t.photo_location ? `
                         <div style="margin-top:12px; display:flex; flex-direction:column; gap:6px;">
-                            <span class="task-meta-item" style="font-size:12px; color:var(--text-secondary);">${Icons.mapPin(13)} Place to clean</span>
+                            <span class="task-meta-item" style="font-size:12px; color:var(--text-secondary);">${Icons.mapPin(13)} <span data-i18n="place_to_clean">Place to clean</span></span>
                             <div style="position:relative; width:120px; height:80px; border-radius:6px; overflow:hidden; border:1px solid var(--border-color); background: var(--bg-deep); cursor:pointer;" onclick="App.showImageZoomModal('/static/uploads/${this.escapeHTML(t.photo_location)}')">
                                 <img src="/static/uploads/${this.escapeHTML(t.photo_location)}" style="width:100%; height:100%; object-fit:cover;">
                             </div>
@@ -3601,7 +3674,7 @@ const App = {
                             
                             ${t.consumptions && t.consumptions.length > 0 ? `
                                 <div style="margin-top:12px; font-size:12px;">
-                                    <span style="font-weight:700;">Consumed products:</span>
+                                    <span style="font-weight:700;" data-i18n="consumed_products">Consumed products</span>:
                                     <span style="color:var(--text-secondary);">${t.consumptions.map(c => ` ${this.escapeHTML(c.item_name)} (${c.quantity_used} ${this.escapeHTML(c.unit)})`).join(',')}</span>
                                 </div>
                             ` : ''}
@@ -3630,7 +3703,7 @@ const App = {
 
         try {
             await API.createTask({ node_id, protocol_id, worker_id, supervisor_id, photo_location });
-            this.showToast("Sanitation task created and assigned successfully");
+            this.showToast(i18n.t('toast_task_created'));
             const panel = document.getElementById('add-task-panel');
             if (panel) {
                 const form = panel.querySelector('form');
@@ -3655,7 +3728,7 @@ const App = {
     async updateTaskStatus(taskId, status) {
         try {
             await API.updateTaskStatus(taskId, status);
-            this.showToast(`Task status updated to ${status}`);
+            this.showToast(`${i18n.t('toast_task_status_updated')}: ${i18n.t(`task_status_${status}`)}`);
             this.loadTasksViewDataAndRender();
         } catch (err) {
             this.showToast(err.message, 'error');
@@ -3668,7 +3741,7 @@ const App = {
 
         const lp = this.getLocalizedTaskProtocol(task);
         document.getElementById('proto-modal-name').textContent = lp.name;
-        document.getElementById('proto-modal-desc').textContent = lp.description || 'No description provided.';
+        document.getElementById('proto-modal-desc').textContent = lp.description || i18n.t('no_description');
         document.getElementById('proto-modal-duration').textContent = `${task.protocol_duration || 0} ${i18n.t('min_label')}`;
 
         // Render steps
@@ -3681,20 +3754,20 @@ const App = {
                     </li>
                 `).join('') + `</ol>`;
         } else {
-            stepsContainer.innerHTML = '<div style="color: var(--text-muted); font-style: italic;">No execution steps defined.</div>';
+            stepsContainer.innerHTML = `<div style="color: var(--text-muted); font-style: italic;">${this.escapeHTML(i18n.t('no_steps_defined'))}</div>`;
         }
 
         // Render requirements
         const reqsContainer = document.getElementById('proto-modal-requirements');
         if (task.protocol_requirements && task.protocol_requirements.length > 0) {
-            reqsContainer.innerHTML = `<ul style="padding-left: 20px; display: flex; flex-direction: column; gap: 6px; margin: 0;">` +
+            reqsContainer.innerHTML = `<ul style="padding-inline-start: 20px; display: flex; flex-direction: column; gap: 6px; margin: 0;">` +
                 task.protocol_requirements.map(req => `
                     <li>
                         ${this.escapeHTML(req.item_name)}: <b style="color:var(--text-primary);">${req.quantity_required} ${this.escapeHTML(req.unit)}</b>
                     </li>
                 `).join('') + `</ul>`;
         } else {
-            reqsContainer.innerHTML = '<div style="color: var(--text-muted); font-style: italic;">No specific chemicals or materials required.</div>';
+            reqsContainer.innerHTML = `<div style="color: var(--text-muted); font-style: italic;">${this.escapeHTML(i18n.t('no_materials_required'))}</div>`;
         }
 
         document.getElementById('task-protocol-details-modal').style.display = 'flex';
@@ -3716,7 +3789,7 @@ const App = {
         // Populate protocol selector list
         const protocols = await API.getProtocols();
         const protoSelect = document.getElementById('edit-task-protocol');
-        protoSelect.innerHTML = protocols.map(p => `<option value="${p.id}">${p.name}</option>`).join('');
+        protoSelect.innerHTML = protocols.map(p => `<option value="${p.id}">${this.escapeHTML(this.getLocalizedProtocol(p).name)}</option>`).join('');
         protoSelect.value = task.protocol_id;
 
         // Populate assignee (worker / supervisor / coordinator) and supervisor selectors
@@ -3771,7 +3844,7 @@ const App = {
 
         try {
             await API.updateTask(taskId, { node_id, protocol_id, worker_id, supervisor_id, status, photo_location });
-            this.showToast("Sanitation task updated successfully");
+            this.showToast(i18n.t('toast_task_updated'));
             this.closeEditTaskModal();
             this.loadTasksViewDataAndRender();
         } catch (err) {
@@ -3780,10 +3853,10 @@ const App = {
     },
 
     async handleDeleteTask(taskId) {
-        if (!confirm("Are you sure you want to delete this sanitation task? This will permanently remove it from the system.")) return;
+        if (!confirm(i18n.t('confirm_delete_task'))) return;
         try {
             await API.deleteTask(taskId);
-            this.showToast("Sanitation task deleted successfully");
+            this.showToast(i18n.t('toast_task_deleted'));
             this.loadTasksViewDataAndRender();
         } catch (err) {
             this.showToast(err.message, 'error');
@@ -3817,12 +3890,12 @@ const App = {
         const id = document.getElementById('start-task-id').value;
         const photo_before = document.getElementById('data-before-start').value;
         if (!photo_before) {
-            this.showToast("Before photo is required to start work.", "error");
+            this.showToast(i18n.t('toast_before_photo_required'), "error");
             return;
         }
         try {
             await API.updateTaskStatus(id, 'in_progress', { photo_before });
-            this.showToast("Task started!");
+            this.showToast(i18n.t('toast_task_started'));
             this.closeTaskStartModal();
             this.loadTasksViewDataAndRender();
         } catch (err) {
@@ -3870,13 +3943,13 @@ const App = {
 
         if (locProto.steps && locProto.steps.length > 0) {
             stepsContainer.innerHTML = locProto.steps.map((step, idx) => `
-                <div class="step-checklist-item" onclick="App.toggleChecklistStep(this)">
+                <div class="step-checklist-item" onclick="App.toggleChecklistStep(this, event)">
                     <input type="checkbox" class="step-checklist-checkbox" id="step-chk-${idx}" required>
                     <span id="step-lbl-${idx}">${this.escapeHTML(step)}</span>
                 </div>
             `).join('');
         } else {
-            stepsContainer.innerHTML = 'None';
+            stepsContainer.innerHTML = this.escapeHTML(i18n.t('none_label'));
         }
 
         // Load consumption auto-fills based on protocol requirements
@@ -3887,14 +3960,14 @@ const App = {
         if (reqs.length > 0) {
             consContainer.innerHTML = reqs.map(r => `
                 <div class="flex-gap-12">
-                    <span style="flex:2; font-size:14px; font-weight:500;">${r.item_name} (${r.unit})</span>
+                    <span style="flex:2; font-size:14px; font-weight:500;">${this.escapeHTML(r.item_name)} (${this.escapeHTML(r.unit)})</span>
                     <input type="number" step="0.1" class="form-control completion-cons-qty-req" style="flex:1;" 
-                        data-item-id="${r.item_id}" data-name="${r.item_name}" data-unit="${r.unit}"
-                        value="${r.quantity_required}" placeholder="Used qty" required>
+                        data-item-id="${this.escapeHTML(r.item_id)}" data-name="${this.escapeHTML(r.item_name)}" data-unit="${this.escapeHTML(r.unit)}"
+                        value="${this.escapeHTML(r.quantity_required)}" placeholder="${this.escapeHTML(i18n.t('qty_placeholder'))}" required>
                 </div>
             `).join('');
         } else {
-            consContainer.innerHTML = 'No materials required.';
+            consContainer.innerHTML = this.escapeHTML(i18n.t('no_materials_required'));
         }
 
         // Start live elapsed timer in modal
@@ -3920,7 +3993,7 @@ const App = {
         row.style.alignItems = 'center';
 
         const optionsHTML = this.state.inventoryItems.map(item => `
-            <option value="${item.id}" ${item.id == itemId ? 'selected' : ''}>${item.name} (${item.unit})</option>
+            <option value="${item.id}" ${item.id == itemId ? 'selected' : ''}>${this.escapeHTML(item.name)} (${this.escapeHTML(item.unit)})</option>
         `).join('');
 
         row.innerHTML = `
@@ -3929,7 +4002,7 @@ const App = {
                 ${optionsHTML}
             </select>
             <input type="number" step="0.1" class="form-control completion-cons-qty-add" style="flex:1;" 
-                placeholder="Qty" value="${qty}" required>
+                placeholder="${this.escapeHTML(i18n.t('qty_placeholder'))}" value="${this.escapeHTML(qty)}" required>
             <button type="button" class="btn btn-danger" onclick="document.getElementById('${rowId}').remove()" style="padding:6px 12px; font-weight:bold;">&times;</button>
         `;
 
@@ -3937,12 +4010,12 @@ const App = {
         i18n.translateDOM();
     },
 
-    toggleChecklistStep(div) {
+    toggleChecklistStep(div, ev) {
         const chk = div.querySelector('input[type="checkbox"]');
         const lbl = div.querySelector('span');
         if (chk && lbl) {
             // toggle only if click didn't land directly on checkbox (avoid double click)
-            if (event.target !== chk) {
+            if (!ev || ev.target !== chk) {
                 chk.checked = !chk.checked;
             }
             if (chk.checked) {
@@ -4003,7 +4076,7 @@ const App = {
         const photo_after = document.getElementById('data-after').value;
 
         if (!photo_after) {
-            this.showToast("After photo is required.", "error");
+            this.showToast(i18n.t('toast_after_photo_required'), "error");
             return;
         }
 
@@ -4034,7 +4107,7 @@ const App = {
 
         try {
             await API.submitTaskValidation(id, { notes, consumptions, photo_after });
-            this.showToast("Task completed & sent for validation");
+            this.showToast(i18n.t('toast_task_submitted'));
             this.closeTaskCompletionModal();
             this.loadTasksViewDataAndRender();
         } catch (err) {
@@ -4048,7 +4121,7 @@ const App = {
         if (!task) return;
 
         document.getElementById('validate-task-id').value = task.id;
-        document.getElementById('validate-worker-notes').textContent = task.notes || 'None';
+        document.getElementById('validate-worker-notes').textContent = task.notes || i18n.t('none_label');
         document.getElementById('validate-reject-reason').value = '';
 
         // Load photos
@@ -4060,7 +4133,7 @@ const App = {
         if (task.consumptions && task.consumptions.length > 0) {
             consList.innerHTML = task.consumptions.map(c => `<div class="consumption-row"><span>${this.escapeHTML(c.item_name)}</span><span class="mono-num">${this.escapeHTML(c.quantity_used)} ${this.escapeHTML(c.unit)}</span></div>`).join('');
         } else {
-            consList.innerHTML = 'None';
+            consList.innerHTML = this.escapeHTML(i18n.t('none_label'));
         }
 
         // Reset rejection layout
@@ -4076,7 +4149,7 @@ const App = {
         const task = this.state.tasks.find(t => t.id === taskId);
         if (!task) return;
 
-        document.getElementById('details-worker-notes').textContent = task.notes || 'None';
+        document.getElementById('details-worker-notes').textContent = task.notes || i18n.t('none_label');
 
         // Load photos
         document.getElementById('details-preview-before').src = task.photo_before ? `/static/uploads/${task.photo_before}` : '';
@@ -4087,7 +4160,7 @@ const App = {
         if (task.consumptions && task.consumptions.length > 0) {
             consList.innerHTML = task.consumptions.map(c => `<div class="consumption-row"><span>${this.escapeHTML(c.item_name)}</span><span class="mono-num">${this.escapeHTML(c.quantity_used)} ${this.escapeHTML(c.unit)}</span></div>`).join('');
         } else {
-            consList.innerHTML = 'None';
+            consList.innerHTML = this.escapeHTML(i18n.t('none_label'));
         }
 
         // Load rejection reason if active
@@ -4108,13 +4181,13 @@ const App = {
         const reason = document.getElementById('validate-reject-reason').value;
 
         if (!approved && !reason) {
-            this.showToast("A rejection reason is required.", "error");
+            this.showToast(i18n.t('toast_rejection_reason_required'), "error");
             return;
         }
 
         try {
             await API.validateTask(id, approved, reason);
-            this.showToast(approved ? "Task approved and closed" : "Task rejected & sent back to worker");
+            this.showToast(approved ? i18n.t('toast_task_approved') : i18n.t('toast_task_rejected'));
             document.getElementById('task-validation-modal').style.display = 'none';
             this.loadTasksViewDataAndRender();
         } catch (err) {
@@ -4145,9 +4218,9 @@ const App = {
                             <option value="" data-i18n="all_users">All Users</option>
                         </select>
                     </div>
-                    <button class="btn btn-primary" onclick="App.applyAuditFilters()" style="padding: 10px 16px; height: 38px;" data-i18n="btn_filter">Filter</button>
-                    <button class="btn btn-secondary" onclick="App.resetAuditFilters()" style="padding: 10px 16px; height: 38px;" data-i18n="btn_reset">Reset</button>
-                    <button class="btn btn-secondary" onclick="App.exportAuditToExcel()" style="padding: 10px 16px; height: 38px;" data-i18n="btn_export_audit">Export Audit Trail</button>
+                    <button class="btn btn-primary" onclick="App.applyAuditFilters()" style="padding: 0 16px; height: 38px;" data-i18n="btn_filter">Filter</button>
+                    <button class="btn btn-secondary" onclick="App.resetAuditFilters()" style="padding: 0 16px; height: 38px;" data-i18n="btn_reset">Reset</button>
+                    <button class="btn btn-secondary" onclick="App.exportAuditToExcel()" style="padding: 0 16px; height: 38px;" data-i18n="btn_export_audit">Export Audit Trail</button>
                 </div>
 
                 <div class="table-container">
@@ -4162,7 +4235,7 @@ const App = {
                             </tr>
                         </thead>
                         <tbody>
-                            <tr><td colspan="5">Loading logs...</td></tr>
+                            <tr><td colspan="5" data-i18n="loading">Loading...</td></tr>
                         </tbody>
                     </table>
                 </div>
@@ -4175,8 +4248,8 @@ const App = {
             const select = document.getElementById('audit-user-select');
             if (select) {
                 const usernames = [...new Set(users.map(u => u.username))];
-                select.innerHTML = `<option value="" data-i18n="all_users">${i18n.t('all_users')}</option>` +
-                    usernames.map(username => `<option value="${username}">${username}</option>`).join('');
+                select.innerHTML = `<option value="" data-i18n="all_users">${this.escapeHTML(i18n.t('all_users'))}</option>` +
+                    usernames.map(username => `<option value="${this.escapeHTML(username)}">${this.escapeHTML(username)}</option>`).join('');
             }
         } catch (err) {
             console.error("Failed to load users for filter", err);
@@ -4192,15 +4265,15 @@ const App = {
             const tbody = document.querySelector('#audit-table tbody');
             if (tbody) {
                 if (logs.length === 0) {
-                    tbody.innerHTML = `<tr><td colspan="5" style="text-align:center; color:var(--text-secondary);">No logs found matching filters.</td></tr>`;
+                    tbody.innerHTML = `<tr><td colspan="5" style="text-align:center; color:var(--text-secondary);" data-i18n="no_logs_found">${this.escapeHTML(i18n.t('no_logs_found'))}</td></tr>`;
                 } else {
                     tbody.innerHTML = logs.map(l => `
                         <tr>
-                            <td><b>${this.escapeHTML(l.username)}</b></td>
-                            <td><span class="user-role-${this.escapeHTML(l.role)}">${i18n.t(l.role)}</span></td>
-                            <td><code style="color:var(--info); font-weight:700;">${this.escapeHTML(l.action)}</code></td>
-                            <td><span style="font-size:13px; color:var(--text-secondary);">${this.escapeHTML(l.details || '')}</span></td>
-                            <td>${this.escapeHTML(new Date(l.created_at).toLocaleString(i18n.currentLang))}</td>
+                            <td data-label="${this.escapeHTML(i18n.t('audit_user'))}"><b><bdi dir="ltr">${this.escapeHTML(l.username)}</bdi></b></td>
+                            <td data-label="${this.escapeHTML(i18n.t('type'))}"><span class="user-role-${this.escapeHTML(l.role)}">${this.escapeHTML(i18n.t(l.role))}</span></td>
+                            <td data-label="${this.escapeHTML(i18n.t('audit_action'))}"><code dir="ltr" style="color:var(--info); font-weight:700;">${this.escapeHTML(l.action)}</code></td>
+                            <td data-label="${this.escapeHTML(i18n.t('audit_details'))}"><span style="font-size:13px; color:var(--text-secondary);"><bdi>${this.escapeHTML(l.details || '')}</bdi></span></td>
+                            <td data-label="${this.escapeHTML(i18n.t('created_at'))}" class="mono-num">${this.escapeHTML(new Date(l.created_at).toLocaleString(i18n.currentLang))}</td>
                         </tr>
                     `).join('');
                 }
@@ -4292,7 +4365,7 @@ const App = {
                     <h3 data-i18n="rep_machine_clean_time">Average Clean Times by Machine</h3>
                     <p style="font-size:13px; color:var(--text-secondary); margin-top:4px; margin-bottom:12px;" data-i18n="rep_machine_clean_time_desc">Comparison of sanitation cycle durations.</p>
                     <div style="font-size:12px; color:var(--text-muted); margin-bottom:4px;" data-i18n="metric_avg_clean_time">Average Clean Time (mins)</div>
-                    <div class="chart-container" id="chart-machine-perf" style="padding-bottom: 32px;"></div>
+                    <div class="chart-container" id="chart-machine-perf"></div>
                 </div>
 
                 <div class="glass-panel" style="display:flex; flex-direction:column; gap:20px;">
@@ -4346,8 +4419,8 @@ const App = {
         }
 
         container.innerHTML = `
-            <div class="flex-between" style="margin-bottom:16px;">
-                <span style="font-size:12px; color:var(--text-secondary);">WAHA parameters unlocked for this session (auto-locks in 15 min)</span>
+            <div class="flex-between" style="margin-bottom:16px; flex-wrap:wrap;">
+                <span style="font-size:12px; color:var(--text-secondary);" data-i18n="waha_unlocked_banner">WAHA parameters unlocked for this session (auto-locks in 15 min)</span>
                 <button type="button" class="btn btn-secondary btn-sm" onclick="App.handleLockWaha()" data-i18n="waha_lock_btn_lock">Lock Settings</button>
             </div>
             <div class="grid-2">
@@ -4368,7 +4441,7 @@ const App = {
                                 <span data-i18n="waha_enable" style="color:var(--text-primary);">Enable WhatsApp notifications</span>
                             </label>
                         </div>
-                        <div class="grid-2" style="gap:12px;">
+                        <div class="form-grid-2">
                             <div class="form-group" style="margin-bottom:12px;">
                                 <label data-i18n="waha_url_label">WAHA Server URL</label>
                                 <input type="url" id="waha-url" class="form-control" dir="ltr" placeholder="http://localhost:3000" required>
@@ -4378,7 +4451,7 @@ const App = {
                                 <input type="text" id="waha-session" class="form-control" dir="ltr" placeholder="default" required>
                             </div>
                         </div>
-                        <div class="grid-2" style="gap:12px;">
+                        <div class="form-grid-2">
                             <div class="form-group" style="margin-bottom:12px;">
                                 <label data-i18n="waha_api_key_label">API Key (optional)</label>
                                 <input type="password" id="waha-api-key" class="form-control" dir="ltr" placeholder="Optional WAHA X-Api-Key">
@@ -4427,7 +4500,7 @@ const App = {
                         <button type="button" class="btn btn-secondary btn-sm" onclick="App.handleLoadWahaQr()" data-i18n="waha_btn_load_qr">Show QR Code</button>
                     </div>
                     <div id="waha-qr-box" style="min-height:180px; border:1px dashed var(--border-strong); border-radius:var(--radius-md); background:var(--bg-raised); display:flex; align-items:center; justify-content:center; padding:16px; text-align:center; color:var(--text-muted); font-size:13px;">
-                        Click "Start Session" then "Show QR Code" to pair WhatsApp
+                        <span data-i18n="waha_qr_placeholder">Click "Start Session" then "Show QR Code" to pair WhatsApp</span>
                     </div>
                     <div style="border-top:1px solid var(--border-color); padding-top:16px; display:flex; flex-direction:column; gap:8px;">
                         <div style="display:flex; gap:8px; flex-wrap:wrap;">
@@ -4453,7 +4526,7 @@ const App = {
                         <button type="button" class="btn btn-primary btn-sm" onclick="document.getElementById('waha-settings-form').requestSubmit()" data-i18n="waha_btn_save">Save WAHA Settings</button>
                     </div>
                 </div>
-                <div class="grid-2" style="gap:12px; margin-bottom:12px;">
+                <div class="form-grid-2" style="margin-bottom:12px;">
                     <div class="form-group" style="margin-bottom:0;">
                         <label data-i18n="waha_group_id_label">WhatsApp Group ID (@g.us)</label>
                         <div style="display:flex; flex-direction:column; gap:8px;">
@@ -4524,7 +4597,7 @@ const App = {
                         <h3 data-i18n="waha_recipients_title">Team WhatsApp Numbers</h3>
                         <p data-i18n="waha_recipients_desc" style="color:var(--text-secondary); font-size:13px; margin-top:4px;">Users need a WhatsApp phone number (with country code) to receive notifications.</p>
                     </div>
-                    <button type="button" class="btn btn-secondary btn-sm" onclick="App.switchView('users')" data-i18n="nav_users">User Accounts</button>
+                    ${this.hasScreenPermission('users') ? `<button type="button" class="btn btn-secondary btn-sm" onclick="App.switchView('users')" data-i18n="nav_users">User Accounts</button>` : ''}
                 </div>
                 <div class="table-container">
                     <table>
@@ -4536,7 +4609,7 @@ const App = {
                             </tr>
                         </thead>
                         <tbody id="waha-recipients-tbody">
-                            <tr><td colspan="3" style="text-align:center; color:var(--text-muted);">Loading...</td></tr>
+                            <tr><td colspan="3" style="text-align:center; color:var(--text-muted);" data-i18n="loading">Loading...</td></tr>
                         </tbody>
                     </table>
                 </div>
@@ -4558,7 +4631,7 @@ const App = {
                             </tr>
                         </thead>
                         <tbody id="waha-logs-tbody">
-                            <tr><td colspan="3" style="text-align:center; color:var(--text-muted);">Loading...</td></tr>
+                            <tr><td colspan="3" style="text-align:center; color:var(--text-muted);" data-i18n="loading">Loading...</td></tr>
                         </tbody>
                     </table>
                 </div>
@@ -4579,12 +4652,12 @@ const App = {
             const activeUsers = (users || []).filter(u => u.is_active);
             tbody.innerHTML = activeUsers.map(u => `
                 <tr>
-                    <td style="font-weight:500;"><bdi>${this.escapeHTML(u.name)}</bdi> <span style="color:var(--text-muted); font-size:12px;"><bdi dir="ltr">@${this.escapeHTML(u.username)}</bdi></span></td>
-                    <td><span class="user-role-${this.escapeHTML(u.role)}">${this.escapeHTML(i18n.t(u.role))}</span></td>
-                    <td>
+                    <td data-label="${this.escapeHTML(i18n.t('name_label'))}" style="font-weight:500;"><bdi>${this.escapeHTML(u.name)}</bdi> <span style="color:var(--text-muted); font-size:12px;"><bdi dir="ltr">@${this.escapeHTML(u.username)}</bdi></span></td>
+                    <td data-label="${this.escapeHTML(i18n.t('type'))}"><span class="user-role-${this.escapeHTML(u.role)}">${this.escapeHTML(i18n.t(u.role))}</span></td>
+                    <td data-label="${this.escapeHTML(i18n.t('phone_label'))}">
                         ${u.phone
                             ? `<span class="mono-num"><bdi dir="ltr">${this.escapeHTML(u.phone)}</bdi></span>`
-                            : `<span class="status-badge badge-assigned" data-i18n="waha_missing_phone">No phone set</span>`
+                            : `<span class="status-badge badge-assigned" data-i18n="waha_missing_phone">${this.escapeHTML(i18n.t('waha_missing_phone'))}</span>`
                         }
                     </td>
                 </tr>
@@ -4600,7 +4673,7 @@ const App = {
         if (!pwd) return;
         try {
             const res = await API.unlockWaha(pwd);
-            this.showToast(res.message || 'WAHA settings unlocked', 'success');
+            this.showToast(res.message || i18n.t('toast_waha_unlocked'), 'success');
             await this.renderWahaView();
         } catch (err) {
             this.showToast(err.message, 'error');
@@ -4610,7 +4683,7 @@ const App = {
     async handleLockWaha() {
         try {
             await API.lockWaha();
-            this.showToast('WAHA settings locked', 'info');
+            this.showToast(i18n.t('toast_waha_locked'), 'info');
             await this.renderWahaView();
         } catch (err) {
             this.showToast(err.message, 'error');
@@ -4620,7 +4693,7 @@ const App = {
     async handleStartWahaSession() {
         try {
             const res = await API.startWahaSession();
-            this.showToast(res.message || 'Session started', 'success');
+            this.showToast(res.message || i18n.t('toast_waha_session_started'), 'success');
             await this.handleCheckWahaStatus();
             setTimeout(() => this.handleLoadWahaQr(), 1500);
         } catch (err) {
@@ -4691,14 +4764,14 @@ const App = {
             if (picker) {
                 if (groups.length > 0) {
                     const currentId = document.getElementById('waha-group-id')?.value.trim() || '';
-                    picker.innerHTML = `<option value="">-- Select a WhatsApp Group (${groups.length}) --</option>` +
+                    picker.innerHTML = `<option value="">-- ${this.escapeHTML(i18n.t('waha_select_group'))} (${groups.length}) --</option>` +
                         groups.map(g => `<option value="${this.escapeHTML(g.id)}" ${g.id === currentId ? 'selected' : ''}>${this.escapeHTML(g.name)}</option>`).join('');
                     picker.style.display = 'block';
                 } else {
                     picker.style.display = 'none';
                 }
             }
-            this.showToast(res.message || `Loaded ${groups.length} group(s)`, groups.length > 0 ? 'success' : 'warning');
+            this.showToast(res.message || `${groups.length}`, groups.length > 0 ? 'success' : 'warning');
         } catch (err) {
             this.showToast(err.message, 'error');
         }
@@ -4707,12 +4780,12 @@ const App = {
     async handleSendWahaGroupTest() {
         const groupId = document.getElementById('waha-group-id')?.value.trim();
         if (!groupId) {
-            this.showToast('Select or enter a WhatsApp Group ID (@g.us) first', 'warning');
+            this.showToast(i18n.t('toast_waha_enter_group'), 'warning');
             return;
         }
         try {
             const res = await API.sendWahaTest(groupId, 'Test group notification from Sanitation Operations.');
-            this.showToast(res.message || 'Test message sent to group', 'success');
+            this.showToast(res.message || i18n.t('toast_waha_group_test_sent'), 'success');
             await this.loadWahaDeliveryLogs();
         } catch (err) {
             this.showToast(err.message, 'error');
@@ -4725,7 +4798,7 @@ const App = {
             const el = document.getElementById(id);
             if (el) el.value = '';
         });
-        this.showToast('Templates cleared. Click Save WAHA Settings to apply defaults.', 'info');
+        this.showToast(i18n.t('toast_waha_templates_cleared'), 'info');
     },
 
     async loadWahaDeliveryLogs() {
@@ -4734,7 +4807,7 @@ const App = {
         try {
             const logs = await API.getWahaLogs();
             if (!logs || logs.length === 0) {
-                tbody.innerHTML = `<tr><td colspan="3" style="text-align:center; color:var(--text-muted);" data-i18n="no_data">No data available</td></tr>`;
+                tbody.innerHTML = `<tr><td colspan="3" style="text-align:center; color:var(--text-muted);" data-i18n="no_data">${this.escapeHTML(i18n.t('no_data'))}</td></tr>`;
                 return;
             }
             tbody.innerHTML = logs.map(l => {
@@ -4744,9 +4817,9 @@ const App = {
                 const ts = l.created_at || l.timestamp || '';
                 return `
                     <tr>
-                        <td class="mono-num" style="white-space:nowrap;">${this.escapeHTML(ts ? new Date(ts).toLocaleString(i18n.currentLang) : '')}</td>
-                        <td><span class="status-badge ${badgeClass}">${this.escapeHTML(l.action)}</span></td>
-                        <td style="font-size:13px;"><bdi>${this.escapeHTML(l.details || '')}</bdi></td>
+                        <td data-label="${this.escapeHTML(i18n.t('created_at'))}" class="mono-num" style="white-space:nowrap;">${this.escapeHTML(ts ? new Date(ts).toLocaleString(i18n.currentLang) : '')}</td>
+                        <td data-label="${this.escapeHTML(i18n.t('status'))}"><span class="status-badge ${badgeClass}">${this.escapeHTML(l.action)}</span></td>
+                        <td data-label="${this.escapeHTML(i18n.t('audit_details'))}" style="font-size:13px;"><bdi>${this.escapeHTML(l.details || '')}</bdi></td>
                     </tr>
                 `;
             }).join('');
@@ -4783,7 +4856,7 @@ const App = {
 
         try {
             await API.updateWahaSettings(payload);
-            this.showToast('WAHA settings saved', 'success');
+            this.showToast(i18n.t('toast_waha_saved'), 'success');
             await this.loadWahaSettingsIntoUI();
         } catch (err) {
             this.showToast(err.message, 'error');
@@ -4812,12 +4885,12 @@ const App = {
     async handleSendWahaTest() {
         const phone = document.getElementById('waha-test-phone')?.value.trim();
         if (!phone) {
-            this.showToast('Enter a WhatsApp phone number first', 'warning');
+            this.showToast(i18n.t('toast_waha_enter_phone'), 'warning');
             return;
         }
         try {
             const res = await API.sendWahaTest(phone);
-            this.showToast(res.message || 'Test message sent', 'success');
+            this.showToast(res.message || i18n.t('toast_waha_test_sent'), 'success');
             await this.loadWahaDeliveryLogs();
         } catch (err) {
             this.showToast(err.message, 'error');

@@ -13,8 +13,32 @@ import threading
 import logging
 import urllib.request
 import urllib.error
+import urllib.parse
 
 logger = logging.getLogger(__name__)
+
+SESSION_NAME_RE = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
+
+
+def validate_waha_url(url: str) -> tuple[bool, str]:
+    """Validate that WAHA URL uses http:// or https:// with a valid hostname."""
+    if not url or not isinstance(url, str):
+        return False, 'WAHA URL is required'
+    cleaned = url.strip()
+    parsed = urllib.parse.urlparse(cleaned)
+    if parsed.scheme not in ('http', 'https') or not parsed.netloc:
+        return False, 'WAHA URL must start with http:// or https:// and include a valid host'
+    return True, cleaned.rstrip('/')
+
+
+def validate_waha_session(session: str) -> tuple[bool, str]:
+    """Validate that WAHA session matches ^[A-Za-z0-9_-]{1,64}$."""
+    if not session or not isinstance(session, str):
+        return False, 'WAHA session name is required'
+    cleaned = session.strip()
+    if not SESSION_NAME_RE.match(cleaned):
+        return False, 'WAHA session name must be 1-64 characters (letters, digits, _ or -)'
+    return True, cleaned
 
 DEFAULT_WAHA_SETTINGS = {
     'waha_enabled': '0',
@@ -105,6 +129,9 @@ def save_waha_settings(db, updates: dict) -> dict:
 
 
 def _waha_request(url: str, method: str = 'GET', api_key: str = '', payload: dict = None, timeout: int = 5):
+    ok_url, _ = validate_waha_url(url)
+    if not ok_url:
+        raise ValueError('Invalid WAHA URL scheme or host')
     headers = {'Accept': 'application/json'}
     if api_key:
         headers['X-Api-Key'] = api_key
@@ -185,11 +212,13 @@ def start_waha_session(settings: dict) -> dict:
 
 def get_waha_qr(settings: dict) -> dict:
     """Fetch the WhatsApp login QR code PNG from WAHA as a base64 data URI."""
-    base_url = (settings.get('waha_url') or '').rstrip('/')
-    session = settings.get('waha_session') or 'default'
+    ok_url, base_url = validate_waha_url(settings.get('waha_url') or '')
+    ok_sess, session = validate_waha_session(settings.get('waha_session') or 'default')
     api_key = settings.get('waha_api_key') or ''
-    if not base_url:
-        return {'ok': False, 'message': 'WAHA URL is not configured'}
+    if not ok_url:
+        return {'ok': False, 'message': base_url}
+    if not ok_sess:
+        return {'ok': False, 'message': session}
 
     url = f'{base_url}/api/{session}/auth/qr?format=image'
     headers = {'Accept': 'image/png, application/json'}

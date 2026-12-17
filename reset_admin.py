@@ -73,7 +73,7 @@ def main():
         conn.execute(
             "UPDATE users SET password = ?, is_active = 1, is_approved = 1, "
             "reset_code = NULL, reset_code_expires = NULL, reset_requested = 0, "
-            "failed_attempts = 0, locked_until = NULL WHERE id = ?",
+            "reset_attempts = 0, failed_attempts = 0, locked_until = NULL WHERE id = ?",
             (hashed, user['id']),
         )
         # Revoke all existing sessions for this coordinator

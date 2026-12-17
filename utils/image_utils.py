@@ -49,12 +49,13 @@ def _detect_image_type(data: bytes) -> str | None:
     return None
 
 
-def get_dated_upload_path() -> str:
+def get_dated_upload_path(now: datetime.datetime | None = None) -> str:
     """
     Return and create the dated upload directory for today.
     Structure: static/uploads/YYYY/MM/
     """
-    now = datetime.datetime.now()
+    if now is None:
+        now = datetime.datetime.now()
     dated_dir = os.path.join(BASE_UPLOAD_DIR, str(now.year), f'{now.month:02d}')
     os.makedirs(dated_dir, exist_ok=True)
     return dated_dir
@@ -66,7 +67,7 @@ def save_base64_image(base64_str: str, prefix: str) -> str | None:
 
     Validations performed:
       1. Strip data URI header if present.
-      2. Enforce max size (5 MB) BEFORE writing to disk.
+      2. Enforce max size (5 MB) BEFORE decoding/writing to disk.
       3. Validate image magic bytes — reject anything that is not
          JPEG, PNG, WebP, or GIF.
       4. Generate a random filename using secrets to prevent enumeration.
@@ -75,13 +76,19 @@ def save_base64_image(base64_str: str, prefix: str) -> str | None:
     Returns the relative filename (e.g. '2026/06/before_<token>.jpg')
     or None on failure.
     """
-    if not base64_str:
+    if not base64_str or not isinstance(base64_str, str):
         return None
 
     try:
         # Strip data URI header (e.g. "data:image/png;base64,")
         if ',' in base64_str:
             _, base64_str = base64_str.split(',', 1)
+
+        # Pre-decode size guard to avoid allocating huge buffers in RAM
+        max_b64_len = ((MAX_IMAGE_BYTES + 2) // 3) * 4 + 64
+        if len(base64_str) > max_b64_len:
+            logger.warning('Image upload rejected: base64 payload exceeds 5 MB limit')
+            return None
 
         # Decode
         try:
@@ -110,15 +117,15 @@ def save_base64_image(base64_str: str, prefix: str) -> str | None:
         token = secrets.token_hex(16)  # 32-character hex
         filename = f'{safe_prefix}_{token}.{ext}'
 
-        # Save to dated directory
-        upload_dir = get_dated_upload_path()
+        # Save to dated directory using a single timestamp to avoid midnight/month-boundary drift
+        now = datetime.datetime.now()
+        upload_dir = get_dated_upload_path(now)
         filepath = os.path.join(upload_dir, filename)
 
         with open(filepath, 'wb') as f:
             f.write(img_data)
 
         # Return relative path from static/uploads/ root
-        now = datetime.datetime.now()
         relative_path = f'{now.year}/{now.month:02d}/{filename}'
         logger.info('Image saved: %s (%d bytes)', relative_path, len(img_data))
         return relative_path

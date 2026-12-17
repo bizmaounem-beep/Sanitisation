@@ -65,13 +65,19 @@ def send_email_tls(settings: dict, to_email: str, subject: str, body: str) -> tu
 
     if not sender or not password:
         return False, 'Gmail SMTP email and App Password are not configured'
-    if not to_email or '@' not in to_email:
+    if not to_email or not isinstance(to_email, str) or '@' not in to_email:
         return False, 'Invalid recipient email address'
+    if not (1 <= port <= 65535):
+        return False, 'Invalid SMTP port'
+    clean_to = to_email.strip()
+    clean_subject = str(subject or '').replace('\r', ' ').replace('\n', ' ').strip()
+    if '\r' in clean_to or '\n' in clean_to or '\r' in sender or '\n' in sender:
+        return False, 'Invalid characters in email address'
 
     msg = EmailMessage()
-    msg['Subject'] = subject
+    msg['Subject'] = clean_subject
     msg['From'] = sender
-    msg['To'] = to_email.strip()
+    msg['To'] = clean_to
     msg.set_content(body)
 
     context = ssl.create_default_context()

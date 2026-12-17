@@ -22,16 +22,16 @@ const API = {
     },
 
     // HTTP helpers
-    async handleResponse(response, fallbackMsg = 'API request failed') {
-        const data = await response.json();
+    async handleResponse(response, fallbackMsg = 'API request failed', options = {}) {
+        const data = await response.json().catch(() => ({}));
         if (!response.ok) {
-            if (response.status === 401) {
+            if (response.status === 401 && !options.skipAuthRedirect) {
                 this.clearSession();
                 if (window.App && typeof window.App.showLoginPortal === 'function') {
-                    window.App.showToast('Session expired. Please log in again.', 'warning');
                     window.App.showLoginPortal();
+                    const expiredMsg = window.i18n ? window.i18n.t('session_expired') : 'Session expired. Please log in again.';
+                    window.App.showToast(expiredMsg, 'warning');
                 }
-                return;
             }
             throw new Error(data.message || fallbackMsg);
         }
@@ -39,9 +39,10 @@ const API = {
     },
 
     async request(url, options = {}) {
+        const { skipAuthRedirect, ...fetchOptions } = options;
         const headers = {
             'Content-Type': 'application/json',
-            ...options.headers
+            ...fetchOptions.headers
         };
 
         const token = this.getToken();
@@ -50,8 +51,8 @@ const API = {
         }
 
         try {
-            const response = await fetch(url, { ...options, headers });
-            return await this.handleResponse(response, 'API request failed');
+            const response = await fetch(url, { ...fetchOptions, headers });
+            return await this.handleResponse(response, 'API request failed', { skipAuthRedirect });
         } catch (error) {
             console.error(`API Error on ${url}:`, error);
             throw error;
@@ -59,15 +60,16 @@ const API = {
     },
 
     async uploadRequest(url, formData, options = {}) {
-        const headers = { ...options.headers };
+        const { skipAuthRedirect, ...fetchOptions } = options;
+        const headers = { ...fetchOptions.headers };
         const token = this.getToken();
         if (token) {
             headers['Authorization'] = `Bearer ${token}`;
         }
 
         try {
-            const response = await fetch(url, { ...options, method: 'POST', body: formData, headers });
-            return await this.handleResponse(response, 'Upload failed');
+            const response = await fetch(url, { ...fetchOptions, method: 'POST', body: formData, headers });
+            return await this.handleResponse(response, 'Upload failed', { skipAuthRedirect });
         } catch (error) {
             console.error(`API Upload Error on ${url}:`, error);
             throw error;
@@ -86,8 +88,9 @@ const API = {
             if (response.status === 401) {
                 this.clearSession();
                 if (window.App && typeof window.App.showLoginPortal === 'function') {
-                    window.App.showToast('Session expired. Please log in again.', 'warning');
                     window.App.showLoginPortal();
+                    const expiredMsg = window.i18n ? window.i18n.t('session_expired') : 'Session expired. Please log in again.';
+                    window.App.showToast(expiredMsg, 'warning');
                 }
                 return;
             }
@@ -114,12 +117,28 @@ const API = {
     async login(username, password) {
         const data = await this.request('/api/auth/login', {
             method: 'POST',
-            body: JSON.stringify({ username, password })
+            body: JSON.stringify({ username, password }),
+            skipAuthRedirect: true
         });
-        if (data.user) {
+        if (data && data.user) {
             this.setSession(data.user, data.token);
         }
         return data;
+    },
+
+    async logout() {
+        const token = this.getToken();
+        if (token) {
+            try {
+                await fetch('/api/auth/logout', {
+                    method: 'POST',
+                    headers: { 'Authorization': `Bearer ${token}` }
+                });
+            } catch (_) {
+                // Best-effort server logout
+            }
+        }
+        this.clearSession();
     },
 
 

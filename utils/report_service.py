@@ -58,6 +58,8 @@ def compute_report_metrics(db, start_date=None, end_date=None):
                 start = datetime.datetime.fromisoformat(t['start_time'])
                 end = datetime.datetime.fromisoformat(t['end_time'])
                 duration_min = (end - start).total_seconds() / 60.0
+                if duration_min < 0:
+                    continue
                 task_durations.append(duration_min)
                 worker_times.setdefault(t['worker_name'], []).append(duration_min)
                 machine_times.setdefault(t['node_name'], []).append(duration_min)
@@ -83,7 +85,7 @@ def compute_report_metrics(db, start_date=None, end_date=None):
     inventory_data = []
     low_stock_alerts = 0
     for i in inv_rows:
-        is_low = i['stock'] < i['min_stock']
+        is_low = i['stock'] <= i['min_stock']
         if is_low:
             low_stock_alerts += 1
         inventory_data.append({
@@ -178,6 +180,18 @@ def autofit_columns(ws, min_width=12):
         max_len = max((len(str(cell.value or '')) for cell in col), default=0)
         col_letter = openpyxl.utils.get_column_letter(col[0].column)
         ws.column_dimensions[col_letter].width = max(max_len + 4, min_width)
+
+
+def sanitize_excel_value(val):
+    """Prevent Excel/CSV formula injection by prefixing cells starting with =, +, -, @, tab, or CR."""
+    if isinstance(val, str) and val and val[0] in ('=', '+', '-', '@', '\t', '\r'):
+        return "'" + val
+    return val
+
+
+def sanitize_excel_row(values):
+    """Apply formula-injection sanitization to every cell in a row."""
+    return [sanitize_excel_value(v) for v in values]
 
 
 def send_workbook(wb, filename):

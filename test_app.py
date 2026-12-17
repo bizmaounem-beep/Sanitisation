@@ -826,6 +826,10 @@ class SanitationSystemTestCase(unittest.TestCase):
 
         # Login as coordinator and worker
         admin_tok = json.loads(self.client.post('/api/auth/login', json={'username': 'Admin', 'password': 'Admin2026'}).data)['token']
+        self.assertEqual(
+            self.client.post('/api/settings/waha/unlock', headers={'Authorization': f'Bearer {admin_tok}'}, json={'password': 'Admin2026'}).status_code,
+            200
+        )
         worker_tok = json.loads(self.client.post('/api/auth/login', json={'username': 'worker1', 'password': 'password'}).data)['token']
 
         # Worker is forbidden from WAHA settings
@@ -834,7 +838,9 @@ class SanitationSystemTestCase(unittest.TestCase):
             403
         )
 
-        # Coordinator configures WAHA settings
+        # Coordinator unlocks WAHA then configures WAHA settings
+        unlock_resp = self.client.post('/api/settings/waha/unlock', headers={'Authorization': f'Bearer {admin_tok}'}, json={'password': 'Admin2026'})
+        self.assertEqual(unlock_resp.status_code, 200)
         resp = self.client.put('/api/settings/waha', headers={'Authorization': f'Bearer {admin_tok}'}, json={
             'waha_enabled': True,
             'waha_url': 'http://localhost:3000',
@@ -921,6 +927,10 @@ class SanitationSystemTestCase(unittest.TestCase):
         self.assertEqual(custom_msg, 'Hi Ali, clean Line 1 (Deep Clean) [#42] - Sara')
 
         admin_tok = json.loads(self.client.post('/api/auth/login', json={'username': 'Admin', 'password': 'Admin2026'}).data)['token']
+        self.assertEqual(
+            self.client.post('/api/settings/waha/unlock', headers={'Authorization': f'Bearer {admin_tok}'}, json={'password': 'Admin2026'}).status_code,
+            200
+        )
 
         # Save default country code & custom template via API
         r = self.client.put('/api/settings/waha', headers={'Authorization': f'Bearer {admin_tok}'}, json={
@@ -996,6 +1006,10 @@ class SanitationSystemTestCase(unittest.TestCase):
         from unittest.mock import patch
 
         admin_tok = json.loads(self.client.post('/api/auth/login', json={'username': 'Admin', 'password': 'Admin2026'}).data)['token']
+        self.assertEqual(
+            self.client.post('/api/settings/waha/unlock', headers={'Authorization': f'Bearer {admin_tok}'}, json={'password': 'Admin2026'}).status_code,
+            200
+        )
         worker_tok = json.loads(self.client.post('/api/auth/login', json={'username': 'worker1', 'password': 'password'}).data)['token']
         group_jid = '120363999888777666@g.us'
 
@@ -1062,6 +1076,10 @@ class SanitationSystemTestCase(unittest.TestCase):
         import re
 
         admin_tok = json.loads(self.client.post('/api/auth/login', json={'username': 'Admin', 'password': 'Admin2026'}).data)['token']
+        self.assertEqual(
+            self.client.post('/api/settings/waha/unlock', headers={'Authorization': f'Bearer {admin_tok}'}, json={'password': 'Admin2026'}).status_code,
+            200
+        )
         worker_tok = json.loads(self.client.post('/api/auth/login', json={'username': 'worker1', 'password': 'password'}).data)['token']
 
         # Worker is forbidden from email settings
@@ -1087,7 +1105,8 @@ class SanitationSystemTestCase(unittest.TestCase):
         self.assertTrue(ecfg['has_smtp_password'])
         self.assertNotIn('smtp_password', ecfg)
 
-        # Enable WAHA too
+        # Unlock WAHA and enable it
+        self.client.post('/api/settings/waha/unlock', headers={'Authorization': f'Bearer {admin_tok}'}, json={'password': 'Admin2026'})
         self.client.put('/api/settings/waha', headers={'Authorization': f'Bearer {admin_tok}'}, json={'waha_enabled': True})
 
         # Non-existent account returns generic 200 (no account enumeration)
@@ -1182,6 +1201,188 @@ class SanitationSystemTestCase(unittest.TestCase):
         # Active worker1 session is immediately updated and can access /api/reports (200), but NOT /api/audit (403)
         self.assertEqual(self.client.get('/api/reports', headers={'Authorization': f'Bearer {worker_tok}'}).status_code, 200)
         self.assertEqual(self.client.get('/api/audit', headers={'Authorization': f'Bearer {worker_tok}'}).status_code, 403)
+
+    # --- Phase 2 Security, RBAC, and Workflow Regression Tests ---
+
+    def test_register_blocks_coordinator_and_weak_passwords_and_case_dupes(self):
+        # Cannot self-register as coordinator
+        r = self.client.post('/api/auth/register', json={
+            'username': 'evil_admin', 'password': 'Password123!', 'name': 'Evil', 'role': 'coordinator'
+        })
+        self.assertEqual(r.status_code, 403)
+
+        # Cannot self-register with arbitrary role
+        r_bad_role = self.client.post('/api/auth/register', json={
+            'username': 'evil_role', 'password': 'Password123!', 'name': 'Evil', 'role': 'superadmin'
+        })
+        self.assertEqual(r_bad_role.status_code, 403)
+
+        # Short password rejected
+        r_short = self.client.post('/api/auth/register', json={
+            'username': 'new_worker', 'password': 'short', 'name': 'Worker', 'role': 'worker'
+        })
+        self.assertEqual(r_short.status_code, 400)
+
+        # Case-insensitive duplicate username rejected
+        r_dup = self.client.post('/api/auth/register', json={
+            'username': 'WORKER1', 'password': 'Password123!', 'name': 'Dup Worker', 'role': 'worker'
+        })
+        self.assertEqual(r_dup.status_code, 400)
+
+    def test_waha_server_side_lock_and_ssrf_validation(self):
+        admin_tok = json.loads(self.client.post('/api/auth/login', json={'username': 'Admin', 'password': 'Admin2026'}).data)['token']
+        hdrs = {'Authorization': f'Bearer {admin_tok}'}
+
+        # While locked, mutating/sensitive WAHA endpoints must return 423
+        self.assertEqual(self.client.put('/api/settings/waha', headers=hdrs, json={'waha_enabled': True}).status_code, 423)
+        self.assertEqual(self.client.post('/api/settings/waha/session/start', headers=hdrs).status_code, 423)
+        self.assertEqual(self.client.get('/api/settings/waha/qr', headers=hdrs).status_code, 423)
+        self.assertEqual(self.client.get('/api/settings/waha/groups', headers=hdrs).status_code, 423)
+        self.assertEqual(self.client.post('/api/settings/waha/test', headers=hdrs, json={'phone': '+212600000001'}).status_code, 423)
+
+        # Unlock
+        self.assertEqual(self.client.post('/api/settings/waha/unlock', headers=hdrs, json={'password': 'Admin2026'}).status_code, 200)
+
+        # SSRF / file:// scheme rejected
+        r_file = self.client.put('/api/settings/waha', headers=hdrs, json={'waha_url': 'file:///etc/passwd'})
+        self.assertEqual(r_file.status_code, 400)
+
+        # Path traversal in waha_session rejected
+        r_sess = self.client.put('/api/settings/waha', headers=hdrs, json={'waha_url': 'http://localhost:3000', 'waha_session': '../admin'})
+        self.assertEqual(r_sess.status_code, 400)
+
+    def test_logout_and_deactivation_revoke_sessions(self):
+        admin_tok = json.loads(self.client.post('/api/auth/login', json={'username': 'Admin', 'password': 'Admin2026'}).data)['token']
+        worker_tok = json.loads(self.client.post('/api/auth/login', json={'username': 'worker1', 'password': 'password'}).data)['token']
+
+        # Logout invalidates token
+        self.assertEqual(self.client.post('/api/auth/logout', headers={'Authorization': f'Bearer {worker_tok}'}).status_code, 200)
+        self.assertEqual(self.client.get('/api/tasks', headers={'Authorization': f'Bearer {worker_tok}'}).status_code, 401)
+
+        # Login again, then coordinator deactivates worker1 -> token immediately invalidated
+        worker_tok2 = json.loads(self.client.post('/api/auth/login', json={'username': 'worker1', 'password': 'password'}).data)['token']
+        self.assertEqual(self.client.delete('/api/users/3', headers={'Authorization': f'Bearer {admin_tok}'}).status_code, 200)
+        self.assertEqual(self.client.get('/api/tasks', headers={'Authorization': f'Bearer {worker_tok2}'}).status_code, 401)
+
+        # Coordinator cannot deactivate or demote themselves
+        self.assertEqual(self.client.delete('/api/users/1', headers={'Authorization': f'Bearer {admin_tok}'}).status_code, 400)
+        self.assertEqual(self.client.put('/api/users/1', headers={'Authorization': f'Bearer {admin_tok}'}, json={'role': 'worker'}).status_code, 400)
+
+    def test_task_state_machine_self_approval_and_negative_consumption(self):
+        admin_tok = json.loads(self.client.post('/api/auth/login', json={'username': 'Admin', 'password': 'Admin2026'}).data)['token']
+        sup_tok = json.loads(self.client.post('/api/auth/login', json={'username': 'supervisor1', 'password': 'password'}).data)['token']
+        worker_tok = json.loads(self.client.post('/api/auth/login', json={'username': 'worker1', 'password': 'password'}).data)['token']
+
+        # Create task for worker1
+        self.assertEqual(self.client.post('/api/tasks', headers={'Authorization': f'Bearer {sup_tok}'}, json={
+            'node_id': 6, 'protocol_id': 1, 'worker_id': 3
+        }).status_code, 200)
+        task_id = json.loads(self.client.get('/api/tasks', headers={'Authorization': f'Bearer {worker_tok}'}).data)[0]['id']
+
+        # Cannot submit while still 'assigned' (skipping accepted/in_progress)
+        self.assertEqual(self.client.post(f'/api/tasks/{task_id}/submit', headers={'Authorization': f'Bearer {worker_tok}'}, json={
+            'notes': 'Skipped steps', 'consumptions': []
+        }).status_code, 400)
+
+        # Cannot validate while still 'assigned'
+        self.assertEqual(self.client.post(f'/api/tasks/{task_id}/validate', headers={'Authorization': f'Bearer {sup_tok}'}, json={
+            'approved': True
+        }).status_code, 400)
+
+        # Cannot jump directly to 'completed' via PUT /api/tasks/<id>
+        self.assertEqual(self.client.put(f'/api/tasks/{task_id}', headers={'Authorization': f'Bearer {sup_tok}'}, json={
+            'node_id': 6, 'protocol_id': 1, 'worker_id': 3, 'status': 'completed'
+        }).status_code, 400)
+
+        # Accept -> Start
+        self.client.post(f'/api/tasks/{task_id}/status', headers={'Authorization': f'Bearer {worker_tok}'}, json={'status': 'accepted'})
+        self.client.post(f'/api/tasks/{task_id}/status', headers={'Authorization': f'Bearer {worker_tok}'}, json={'status': 'in_progress'})
+
+        # Negative consumption rejected
+        self.assertEqual(self.client.post(f'/api/tasks/{task_id}/submit', headers={'Authorization': f'Bearer {worker_tok}'}, json={
+            'notes': 'Inflate stock', 'consumptions': [{'item_id': 1, 'quantity': -50}]
+        }).status_code, 400)
+
+        # Exceeding stock rejected
+        self.assertEqual(self.client.post(f'/api/tasks/{task_id}/submit', headers={'Authorization': f'Bearer {worker_tok}'}, json={
+            'notes': 'Too much', 'consumptions': [{'item_id': 1, 'quantity': 99999}]
+        }).status_code, 400)
+
+        # Valid submit -> validate -> completed
+        self.assertEqual(self.client.post(f'/api/tasks/{task_id}/submit', headers={'Authorization': f'Bearer {worker_tok}'}, json={
+            'notes': 'Done properly', 'consumptions': [{'item_id': 1, 'quantity': 1.0}]
+        }).status_code, 200)
+        self.assertEqual(self.client.post(f'/api/tasks/{task_id}/validate', headers={'Authorization': f'Bearer {sup_tok}'}, json={
+            'approved': True
+        }).status_code, 200)
+
+        # Completed task cannot be edited, deleted, re-submitted, or re-validated
+        self.assertEqual(self.client.put(f'/api/tasks/{task_id}', headers={'Authorization': f'Bearer {admin_tok}'}, json={
+            'node_id': 6, 'protocol_id': 1, 'worker_id': 3, 'notes': 'Tamper'
+        }).status_code, 400)
+        self.assertEqual(self.client.delete(f'/api/tasks/{task_id}', headers={'Authorization': f'Bearer {admin_tok}'}).status_code, 400)
+        self.assertEqual(self.client.post(f'/api/tasks/{task_id}/submit', headers={'Authorization': f'Bearer {worker_tok}'}, json={'notes': 'Re-submit'}).status_code, 400)
+        self.assertEqual(self.client.post(f'/api/tasks/{task_id}/validate', headers={'Authorization': f'Bearer {admin_tok}'}, json={'approved': False, 'rejection_reason': 'Too late'}).status_code, 400)
+
+        # Supervisor self-approval blocked when supervisor is the assigned worker
+        self.assertEqual(self.client.post('/api/tasks', headers={'Authorization': f'Bearer {admin_tok}'}, json={
+            'node_id': 6, 'protocol_id': 1, 'worker_id': 2, 'supervisor_id': 1
+        }).status_code, 200)
+        sup_tasks = json.loads(self.client.get('/api/tasks', headers={'Authorization': f'Bearer {sup_tok}'}).data)
+        sup_tid = next(t['id'] for t in sup_tasks if t['worker_id'] == 2)
+        self.client.post(f'/api/tasks/{sup_tid}/status', headers={'Authorization': f'Bearer {sup_tok}'}, json={'status': 'accepted'})
+        self.client.post(f'/api/tasks/{sup_tid}/status', headers={'Authorization': f'Bearer {sup_tok}'}, json={'status': 'in_progress'})
+        self.client.post(f'/api/tasks/{sup_tid}/submit', headers={'Authorization': f'Bearer {sup_tok}'}, json={'notes': 'Self work'})
+        self.assertEqual(self.client.post(f'/api/tasks/{sup_tid}/validate', headers={'Authorization': f'Bearer {sup_tok}'}, json={'approved': True}).status_code, 403)
+
+    def test_custom_permissions_and_sibling_endpoints_and_exports(self):
+        admin_tok = json.loads(self.client.post('/api/auth/login', json={'username': 'Admin', 'password': 'Admin2026'}).data)['token']
+        sup_tok = json.loads(self.client.post('/api/auth/login', json={'username': 'supervisor1', 'password': 'password'}).data)['token']
+        worker_tok = json.loads(self.client.post('/api/auth/login', json={'username': 'worker1', 'password': 'password'}).data)['token']
+
+        # Revoke 'inventory' and 'reports' from supervisor1 (id=2)
+        self.assertEqual(self.client.put('/api/users/2', headers={'Authorization': f'Bearer {admin_tok}'}, json={
+            'permissions': ['dashboard', 'tasks']
+        }).status_code, 200)
+
+        # Sibling endpoints must now return 403 for supervisor1
+        self.assertEqual(self.client.get('/api/inventory/logs', headers={'Authorization': f'Bearer {sup_tok}'}).status_code, 403)
+        self.assertEqual(self.client.get('/api/inventory/export', headers={'Authorization': f'Bearer {sup_tok}'}).status_code, 403)
+        self.assertEqual(self.client.post('/api/inventory/1/adjust', headers={'Authorization': f'Bearer {sup_tok}'}, json={'quantity': 1}).status_code, 403)
+        self.assertEqual(self.client.get('/api/reports/export', headers={'Authorization': f'Bearer {sup_tok}'}).status_code, 403)
+        self.assertEqual(self.client.put('/api/protocols/1', headers={'Authorization': f'Bearer {sup_tok}'}, json={'name': 'X'}).status_code, 403)
+
+        # Grant worker1 custom 'protocols' screen -> can GET, CANNOT POST/PUT/DELETE
+        self.assertEqual(self.client.put('/api/users/3', headers={'Authorization': f'Bearer {admin_tok}'}, json={
+            'permissions': ['dashboard', 'tasks', 'protocols']
+        }).status_code, 200)
+        self.assertEqual(self.client.get('/api/protocols', headers={'Authorization': f'Bearer {worker_tok}'}).status_code, 200)
+        self.assertEqual(self.client.post('/api/protocols', headers={'Authorization': f'Bearer {worker_tok}'}, json={
+            'name': 'Unauthorized Proto', 'steps': ['Step 1'], 'estimated_duration': 10
+        }).status_code, 403)
+
+    def test_manual_reset_code_lockout_and_audit_commits(self):
+        admin_tok = json.loads(self.client.post('/api/auth/login', json={'username': 'Admin', 'password': 'Admin2026'}).data)['token']
+        # Generate reset code for worker1 (id=3)
+        r = self.client.post('/api/users/3/reset_code', headers={'Authorization': f'Bearer {admin_tok}'})
+        self.assertEqual(r.status_code, 200)
+        real_code = json.loads(r.data)['reset_code']
+
+        # 5 wrong attempts invalidate the code
+        for i in range(4):
+            bad = self.client.post('/api/auth/recover', json={'username': 'worker1', 'name': 'Waleed Worker', 'reset_code': '000000'})
+            self.assertEqual(bad.status_code, 404)
+        fifth = self.client.post('/api/auth/recover', json={'username': 'worker1', 'name': 'Waleed Worker', 'reset_code': '000000'})
+        self.assertEqual(fifth.status_code, 400)
+
+        # Even the real code no longer works after lockout
+        after = self.client.post('/api/auth/recover', json={'username': 'worker1', 'name': 'Waleed Worker', 'reset_code': real_code})
+        self.assertEqual(after.status_code, 404)
+
+        # Verify UPDATE_USER audit log is committed
+        self.assertEqual(self.client.put('/api/users/3', headers={'Authorization': f'Bearer {admin_tok}'}, json={'name': 'Waleed Audit Test'}).status_code, 200)
+        logs = json.loads(self.client.get('/api/audit', headers={'Authorization': f'Bearer {admin_tok}'}).data)
+        self.assertTrue(any(l['action'] == 'UPDATE_USER' for l in logs))
 
 if __name__ == '__main__':
     unittest.main()

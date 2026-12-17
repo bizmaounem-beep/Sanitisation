@@ -4,10 +4,10 @@
 -- 1. Users Table
 CREATE TABLE IF NOT EXISTS users (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    username TEXT UNIQUE NOT NULL,
+    username TEXT UNIQUE NOT NULL COLLATE NOCASE,
     password TEXT NOT NULL,
     name TEXT NOT NULL,
-    role TEXT NOT NULL, -- 'coordinator', 'supervisor', 'worker', 'validator'
+    role TEXT NOT NULL CHECK (role IN ('coordinator', 'supervisor', 'worker', 'validator')), -- 'coordinator', 'supervisor', 'worker', 'validator'
     is_approved INTEGER DEFAULT 1,
     is_active INTEGER DEFAULT 1,
     language TEXT DEFAULT 'en',
@@ -47,10 +47,10 @@ CREATE TABLE IF NOT EXISTS protocols (
 CREATE TABLE IF NOT EXISTS facility_nodes (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     parent_id INTEGER,
-    type TEXT NOT NULL, -- 'facility', 'station', 'area', 'machine', 'line'
+    type TEXT NOT NULL CHECK (type IN ('facility', 'station', 'area', 'machine', 'line')), -- 'facility', 'station', 'area', 'machine', 'line'
     name TEXT NOT NULL,
     description TEXT,
-    status TEXT NOT NULL DEFAULT 'active', -- 'active', 'maintenance', 'inactive'
+    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'maintenance', 'inactive')), -- 'active', 'maintenance', 'inactive'
     assigned_protocol_id INTEGER,
     is_active INTEGER DEFAULT 1,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
@@ -63,8 +63,8 @@ CREATE TABLE IF NOT EXISTS inventory (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,
     category TEXT NOT NULL, -- 'chemical', 'consumable', 'equipment'
-    stock REAL NOT NULL DEFAULT 0.0,
-    min_stock REAL NOT NULL DEFAULT 0.0, -- for low stock alert
+    stock REAL NOT NULL DEFAULT 0.0 CHECK (stock >= 0.0),
+    min_stock REAL NOT NULL DEFAULT 0.0 CHECK (min_stock >= 0.0), -- for low stock alert
     unit TEXT NOT NULL, -- 'L', 'kg', 'units', 'rolls'
     is_active INTEGER DEFAULT 1,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
@@ -75,7 +75,7 @@ CREATE TABLE IF NOT EXISTS protocol_requirements (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     protocol_id INTEGER NOT NULL,
     item_id INTEGER NOT NULL,
-    quantity_required REAL NOT NULL,
+    quantity_required REAL NOT NULL CHECK (quantity_required > 0.0),
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (protocol_id) REFERENCES protocols(id) ON DELETE CASCADE,
     FOREIGN KEY (item_id) REFERENCES inventory(id) ON DELETE CASCADE
@@ -88,7 +88,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     worker_id INTEGER NOT NULL,
     supervisor_id INTEGER NOT NULL,
     node_id INTEGER NOT NULL,
-    status TEXT NOT NULL DEFAULT 'assigned', -- 'assigned', 'accepted', 'in_progress', 'pending_validation', 'completed', 'rejected'
+    status TEXT NOT NULL DEFAULT 'assigned' CHECK (status IN ('assigned', 'accepted', 'in_progress', 'pending_validation', 'completed', 'rejected')), -- 'assigned', 'accepted', 'in_progress', 'pending_validation', 'completed', 'rejected'
     start_time TEXT, -- DATETIME string
     end_time TEXT, -- DATETIME string
     notes TEXT,
@@ -108,7 +108,7 @@ CREATE TABLE IF NOT EXISTS task_consumptions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     task_id INTEGER NOT NULL,
     item_id INTEGER NOT NULL,
-    quantity_used REAL NOT NULL,
+    quantity_used REAL NOT NULL CHECK (quantity_used > 0.0),
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE,
     FOREIGN KEY (item_id) REFERENCES inventory(id)
