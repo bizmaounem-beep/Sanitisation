@@ -360,6 +360,16 @@ const API = {
         return this.request('/api/settings/waha/status');
     },
 
+    async startWahaSession() {
+        return this.request('/api/settings/waha/session/start', {
+            method: 'POST'
+        });
+    },
+
+    async getWahaQr() {
+        return this.request('/api/settings/waha/qr');
+    },
+
     async sendWahaTest(phone, message) {
         return this.request('/api/settings/waha/test', {
             method: 'POST',

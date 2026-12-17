@@ -23,6 +23,7 @@ const i18n = {
             nav_tasks: "Sanitation Tasks",
             nav_audit: "Audit Trail",
             nav_reports: "Reports & Analytics",
+            nav_waha: "WhatsApp (WAHA)",
             nav_logout: "Logout",
             
             // Auth & Login
@@ -249,7 +250,14 @@ const i18n = {
             waha_btn_save: "Save WAHA Settings",
             waha_btn_check: "Check Connection",
             waha_btn_test: "Send Test",
-            waha_test_placeholder: "+212600000000"
+            waha_test_placeholder: "+212600000000",
+            waha_qr_title: "Link WhatsApp Device (QR Code)",
+            waha_qr_desc: "Start the WAHA session and scan the QR code with WhatsApp on your phone (Linked Devices).",
+            waha_btn_start_session: "Start Session",
+            waha_btn_load_qr: "Show QR Code",
+            waha_recipients_title: "Team WhatsApp Numbers",
+            waha_recipients_desc: "Users need a WhatsApp phone number (with country code) to receive notifications.",
+            waha_missing_phone: "No phone set"
         },
         fr: {
             app_title: "Système de Gestion de l'Assainissement",
@@ -268,6 +276,7 @@ const i18n = {
             nav_tasks: "Tâches d'Assainissement",
             nav_audit: "Piste d'Audit",
             nav_reports: "Rapports & Analyses",
+            nav_waha: "WhatsApp (WAHA)",
             nav_logout: "Déconnexion",
             
             login_title: "Portail d'Accès de l'Usine",
@@ -485,7 +494,14 @@ const i18n = {
             waha_btn_save: "Enregistrer WAHA",
             waha_btn_check: "Tester la connexion",
             waha_btn_test: "Envoyer un test",
-            waha_test_placeholder: "+212600000000"
+            waha_test_placeholder: "+212600000000",
+            waha_qr_title: "Associer WhatsApp (Code QR)",
+            waha_qr_desc: "Démarrez la session WAHA et scannez le code QR avec WhatsApp (Appareils connectés).",
+            waha_btn_start_session: "Démarrer la session",
+            waha_btn_load_qr: "Afficher le code QR",
+            waha_recipients_title: "Numéros WhatsApp de l'équipe",
+            waha_recipients_desc: "Les utilisateurs doivent avoir un numéro WhatsApp (avec indicatif pays) pour recevoir les alertes.",
+            waha_missing_phone: "Aucun numéro"
         },
         ar: {
             app_title: "نظام إدارة عمليات التعقيم والنظافة",
@@ -504,6 +520,7 @@ const i18n = {
             nav_tasks: "مهام النظافة والتعقيم",
             nav_audit: "سجل التدقيق والمراجعة",
             nav_reports: "التقارير والإحصائيات",
+            nav_waha: "واتساب (WAHA)",
             nav_logout: "تسجيل الخروج",
             
             login_title: "بوابة دخول المنشأة",
@@ -721,7 +738,14 @@ const i18n = {
             waha_btn_save: "حفظ إعدادات WAHA",
             waha_btn_check: "فحص الاتصال",
             waha_btn_test: "إرسال تجربة",
-            waha_test_placeholder: "+212600000000"
+            waha_test_placeholder: "+212600000000",
+            waha_qr_title: "ربط جهاز واتساب (رمز QR)",
+            waha_qr_desc: "ابدأ جلسة WAHA ثم امسح رمز QR من تطبيق واتساب (الأجهزة المرتبطة).",
+            waha_btn_start_session: "بدء الجلسة",
+            waha_btn_load_qr: "عرض رمز QR",
+            waha_recipients_title: "أرقام واتساب للفريق",
+            waha_recipients_desc: "يحتاج المستخدمون إلى رقم واتساب (مع رمز الدولة) لاستلام الإشعارات.",
+            waha_missing_phone: "لا يوجد رقم"
         }
     },
     

@@ -32,6 +32,8 @@ from utils.waha_service import (
     load_waha_settings,
     save_waha_settings,
     check_waha_status,
+    start_waha_session,
+    get_waha_qr,
     send_whatsapp_text,
     dispatch_whatsapp_messages,
     build_task_assigned_msg,
@@ -1745,6 +1747,24 @@ def waha_status_api():
     db = get_db()
     settings = load_waha_settings(db)
     return jsonify(check_waha_status(settings))
+
+
+@app.route('/api/settings/waha/session/start', methods=['POST'])
+@login_required(['coordinator'])
+def waha_start_session_api():
+    db = get_db()
+    settings = load_waha_settings(db)
+    res = start_waha_session(settings)
+    return jsonify(res), (200 if res.get('ok') else 502)
+
+
+@app.route('/api/settings/waha/qr', methods=['GET'])
+@login_required(['coordinator'])
+def waha_qr_api():
+    db = get_db()
+    settings = load_waha_settings(db)
+    res = get_waha_qr(settings)
+    return jsonify(res), (200 if res.get('ok') else 502)
 
 
 @app.route('/api/settings/waha/test', methods=['POST'])

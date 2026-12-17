@@ -582,6 +582,11 @@ const App = {
                                 ${Icons.reports(16)}<span data-i18n="nav_reports">Reports & Analytics</span>
                             </a>
                         </li>
+                        <li id="menu-waha" style="display: none;">
+                            <a class="sidebar-link" id="nav-waha" onclick="App.switchView('waha')">
+                                ${Icons.messageSquare(16)}<span data-i18n="nav_waha">WhatsApp (WAHA)</span>
+                            </a>
+                        </li>
                     </ul>
                     
                     <div class="sidebar-footer">
@@ -764,6 +769,7 @@ const App = {
             document.getElementById('menu-inventory').style.display = 'block';
             document.getElementById('menu-audit').style.display = 'block';
             document.getElementById('menu-reports').style.display = 'block';
+            document.getElementById('menu-waha').style.display = 'block';
         } else if (role === 'supervisor') {
             document.getElementById('menu-facility').style.display = 'block';
             document.getElementById('menu-protocols').style.display = 'block';
@@ -840,6 +846,7 @@ const App = {
         else if (view === 'tasks') this.renderTasksView();
         else if (view === 'audit') this.renderAuditView();
         else if (view === 'reports') this.renderReportsView();
+        else if (view === 'waha') this.renderWahaView();
 
         i18n.translateDOM();
     },
@@ -3818,67 +3825,11 @@ const App = {
         let backupSettingsHTML = '';
         if (role === 'coordinator') {
             backupSettingsHTML = `
-                <div class="grid-2 mt-24">
-                    <div class="glass-panel">
-                        <div class="flex-between" style="margin-bottom:12px;">
-                            <div style="display:flex; align-items:center; gap:8px;">
-                                ${Icons.messageSquare(16)}
-                                <h3 data-i18n="waha_title">WhatsApp Notifications (WAHA)</h3>
-                            </div>
-                            <span id="waha-status-badge" class="status-badge badge-assigned">—</span>
-                        </div>
-                        <p data-i18n="waha_desc" style="color:var(--text-secondary); font-size:13px; margin-bottom:16px;">Send real-time WhatsApp alerts over your local WAHA gateway.</p>
-                        <form id="waha-settings-form" onsubmit="App.handleSaveWahaSettings(event)">
-                            <div class="form-group">
-                                <label class="step-checklist-item" style="margin:0;">
-                                    <input type="checkbox" id="waha-enabled" class="step-checklist-checkbox">
-                                    <span data-i18n="waha_enable" style="color:var(--text-primary);">Enable WhatsApp notifications</span>
-                                </label>
-                            </div>
-                            <div class="grid-2" style="gap:12px;">
-                                <div class="form-group" style="margin-bottom:12px;">
-                                    <label data-i18n="waha_url_label">WAHA Server URL</label>
-                                    <input type="url" id="waha-url" class="form-control" dir="ltr" placeholder="http://localhost:3000" required>
-                                </div>
-                                <div class="form-group" style="margin-bottom:12px;">
-                                    <label data-i18n="waha_session_label">Session Name</label>
-                                    <input type="text" id="waha-session" class="form-control" dir="ltr" placeholder="default" required>
-                                </div>
-                            </div>
-                            <div class="form-group" style="margin-bottom:12px;">
-                                <label data-i18n="waha_api_key_label">API Key (optional)</label>
-                                <input type="password" id="waha-api-key" class="form-control" dir="ltr" placeholder="Leave blank to keep saved key">
-                            </div>
-                            <div class="form-group" style="margin-bottom:16px;">
-                                <label data-i18n="waha_events_label">Notification Events</label>
-                                <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap:6px; margin-top:4px;">
-                                    <label class="step-checklist-item" style="margin:0;"><input type="checkbox" id="waha-ev-assigned" class="step-checklist-checkbox"><span data-i18n="waha_ev_assigned">Task assigned to worker</span></label>
-                                    <label class="step-checklist-item" style="margin:0;"><input type="checkbox" id="waha-ev-submitted" class="step-checklist-checkbox"><span data-i18n="waha_ev_submitted">Task submitted for validation</span></label>
-                                    <label class="step-checklist-item" style="margin:0;"><input type="checkbox" id="waha-ev-validated" class="step-checklist-checkbox"><span data-i18n="waha_ev_validated">Task approved or rejected</span></label>
-                                    <label class="step-checklist-item" style="margin:0;"><input type="checkbox" id="waha-ev-low-stock" class="step-checklist-checkbox"><span data-i18n="waha_ev_low_stock">Low stock alerts</span></label>
-                                </div>
-                            </div>
-                            <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:16px;">
-                                <button type="submit" class="btn btn-primary btn-sm" data-i18n="waha_btn_save">Save WAHA Settings</button>
-                                <button type="button" class="btn btn-secondary btn-sm" onclick="App.handleCheckWahaStatus()" data-i18n="waha_btn_check">Check Connection</button>
-                            </div>
-                        </form>
-                        <div style="border-top:1px solid var(--border-color); padding-top:12px; display:flex; gap:8px; flex-wrap:wrap;">
-                            <input type="tel" id="waha-test-phone" class="form-control" dir="ltr" style="flex:1; min-width:160px;" data-i18n="waha_test_placeholder" placeholder="+212600000000">
-                            <button type="button" class="btn btn-secondary btn-sm" onclick="App.handleSendWahaTest()">
-                                ${Icons.send(14)} <span data-i18n="waha_btn_test">Send Test</span>
-                            </button>
-                        </div>
-                    </div>
-
-                    <div class="glass-panel" style="display:flex; flex-direction:column; justify-content:space-between;">
-                        <div>
-                            <h3 data-i18n="backup_title">System Administration & Backup</h3>
-                            <p data-i18n="backup_desc" style="color:var(--text-secondary); margin-top:8px; font-size:13px;">Trigger manual database snapshots locally. Automated backups run every 24 hours.</p>
-                        </div>
-                        <div class="mt-24">
-                            <button class="btn btn-primary" onclick="App.triggerManualBackup()" data-i18n="btn_backup_now">Backup SQLite Database Now</button>
-                        </div>
+                <div class="glass-panel mt-24">
+                    <h3 data-i18n="backup_title">System Administration & Backup</h3>
+                    <p data-i18n="backup_desc" style="color:var(--text-secondary); margin-top:8px; font-size:13px;">Trigger manual database snapshots locally. Automated backups run every 24 hours.</p>
+                    <div class="mt-24">
+                        <button class="btn btn-primary" onclick="App.triggerManualBackup()" data-i18n="btn_backup_now">Backup SQLite Database Now</button>
                     </div>
                 </div>
             `;
@@ -3948,10 +3899,164 @@ const App = {
         `;
 
         await this.loadReportsDataAndRender();
-        if (role === 'coordinator') {
-            await this.loadWahaSettingsIntoUI();
-        }
         i18n.translateDOM();
+    },
+
+    // --- 9. Dedicated WhatsApp (WAHA) View (Coordinator Only) ---
+    async renderWahaView() {
+        const container = document.getElementById('view-content');
+        container.innerHTML = `
+            <div class="grid-2">
+                <!-- Gateway & Event Configuration -->
+                <div class="glass-panel">
+                    <div class="flex-between" style="margin-bottom:12px;">
+                        <div style="display:flex; align-items:center; gap:8px;">
+                            ${Icons.messageSquare(16)}
+                            <h3 data-i18n="waha_title">WhatsApp Notifications (WAHA)</h3>
+                        </div>
+                        <span id="waha-status-badge" class="status-badge badge-assigned">—</span>
+                    </div>
+                    <p data-i18n="waha_desc" style="color:var(--text-secondary); font-size:13px; margin-bottom:16px;">Send real-time WhatsApp alerts over your local WAHA gateway.</p>
+                    <form id="waha-settings-form" onsubmit="App.handleSaveWahaSettings(event)">
+                        <div class="form-group">
+                            <label class="step-checklist-item" style="margin:0;">
+                                <input type="checkbox" id="waha-enabled" class="step-checklist-checkbox">
+                                <span data-i18n="waha_enable" style="color:var(--text-primary);">Enable WhatsApp notifications</span>
+                            </label>
+                        </div>
+                        <div class="grid-2" style="gap:12px;">
+                            <div class="form-group" style="margin-bottom:12px;">
+                                <label data-i18n="waha_url_label">WAHA Server URL</label>
+                                <input type="url" id="waha-url" class="form-control" dir="ltr" placeholder="http://localhost:3000" required>
+                            </div>
+                            <div class="form-group" style="margin-bottom:12px;">
+                                <label data-i18n="waha_session_label">Session Name</label>
+                                <input type="text" id="waha-session" class="form-control" dir="ltr" placeholder="default" required>
+                            </div>
+                        </div>
+                        <div class="form-group" style="margin-bottom:12px;">
+                            <label data-i18n="waha_api_key_label">API Key (optional)</label>
+                            <input type="password" id="waha-api-key" class="form-control" dir="ltr" placeholder="Optional WAHA X-Api-Key">
+                        </div>
+                        <div class="form-group" style="margin-bottom:16px;">
+                            <label data-i18n="waha_events_label">Notification Events</label>
+                            <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap:6px; margin-top:4px;">
+                                <label class="step-checklist-item" style="margin:0;"><input type="checkbox" id="waha-ev-assigned" class="step-checklist-checkbox"><span data-i18n="waha_ev_assigned">Task assigned to worker</span></label>
+                                <label class="step-checklist-item" style="margin:0;"><input type="checkbox" id="waha-ev-submitted" class="step-checklist-checkbox"><span data-i18n="waha_ev_submitted">Task submitted for validation</span></label>
+                                <label class="step-checklist-item" style="margin:0;"><input type="checkbox" id="waha-ev-validated" class="step-checklist-checkbox"><span data-i18n="waha_ev_validated">Task approved or rejected</span></label>
+                                <label class="step-checklist-item" style="margin:0;"><input type="checkbox" id="waha-ev-low-stock" class="step-checklist-checkbox"><span data-i18n="waha_ev_low_stock">Low stock alerts</span></label>
+                            </div>
+                        </div>
+                        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                            <button type="submit" class="btn btn-primary btn-sm" data-i18n="waha_btn_save">Save WAHA Settings</button>
+                            <button type="button" class="btn btn-secondary btn-sm" onclick="App.handleCheckWahaStatus()" data-i18n="waha_btn_check">Check Connection</button>
+                        </div>
+                    </form>
+                </div>
+
+                <!-- QR Code Pairing & Test Message -->
+                <div class="glass-panel" style="display:flex; flex-direction:column; gap:16px;">
+                    <div>
+                        <h3 data-i18n="waha_qr_title">Link WhatsApp Device (QR Code)</h3>
+                        <p data-i18n="waha_qr_desc" style="color:var(--text-secondary); font-size:13px; margin-top:4px;">Start the WAHA session and scan the QR code with WhatsApp on your phone (Linked Devices).</p>
+                    </div>
+                    <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                        <button type="button" class="btn btn-primary btn-sm" onclick="App.handleStartWahaSession()" data-i18n="waha_btn_start_session">Start Session</button>
+                        <button type="button" class="btn btn-secondary btn-sm" onclick="App.handleLoadWahaQr()" data-i18n="waha_btn_load_qr">Show QR Code</button>
+                    </div>
+                    <div id="waha-qr-box" style="min-height:180px; border:1px dashed var(--border-strong); border-radius:var(--radius-md); background:var(--bg-raised); display:flex; align-items:center; justify-content:center; padding:16px; text-align:center; color:var(--text-muted); font-size:13px;">
+                        Click "Start Session" then "Show QR Code" to pair WhatsApp
+                    </div>
+                    <div style="border-top:1px solid var(--border-color); padding-top:16px; display:flex; flex-direction:column; gap:8px;">
+                        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                            <input type="tel" id="waha-test-phone" class="form-control" dir="ltr" style="flex:1; min-width:160px;" data-i18n="waha_test_placeholder" placeholder="+212600000000">
+                            <button type="button" class="btn btn-secondary btn-sm" onclick="App.handleSendWahaTest()">
+                                ${Icons.send(14)} <span data-i18n="waha_btn_test">Send Test</span>
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Team WhatsApp Phone Readiness -->
+            <div class="glass-panel mt-24">
+                <div class="flex-between" style="margin-bottom:12px;">
+                    <div>
+                        <h3 data-i18n="waha_recipients_title">Team WhatsApp Numbers</h3>
+                        <p data-i18n="waha_recipients_desc" style="color:var(--text-secondary); font-size:13px; margin-top:4px;">Users need a WhatsApp phone number (with country code) to receive notifications.</p>
+                    </div>
+                    <button type="button" class="btn btn-secondary btn-sm" onclick="App.switchView('users')" data-i18n="nav_users">User Accounts</button>
+                </div>
+                <div class="table-container">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th data-i18n="name_label">Name</th>
+                                <th data-i18n="type">Role</th>
+                                <th data-i18n="phone_label">WhatsApp Phone</th>
+                            </tr>
+                        </thead>
+                        <tbody id="waha-recipients-tbody">
+                            <tr><td colspan="3" style="text-align:center; color:var(--text-muted);">Loading...</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        `;
+
+        await this.loadWahaSettingsIntoUI();
+        await this.loadWahaRecipientsTable();
+        i18n.translateDOM();
+    },
+
+    async loadWahaRecipientsTable() {
+        const tbody = document.getElementById('waha-recipients-tbody');
+        if (!tbody) return;
+        try {
+            const users = await API.getUsers();
+            const activeUsers = (users || []).filter(u => u.is_active);
+            tbody.innerHTML = activeUsers.map(u => `
+                <tr>
+                    <td style="font-weight:500;"><bdi>${this.escapeHTML(u.name)}</bdi> <span style="color:var(--text-muted); font-size:12px;"><bdi dir="ltr">@${this.escapeHTML(u.username)}</bdi></span></td>
+                    <td><span class="user-role-${this.escapeHTML(u.role)}">${this.escapeHTML(i18n.t(u.role))}</span></td>
+                    <td>
+                        ${u.phone
+                            ? `<span class="mono-num"><bdi dir="ltr">${this.escapeHTML(u.phone)}</bdi></span>`
+                            : `<span class="status-badge badge-assigned" data-i18n="waha_missing_phone">No phone set</span>`
+                        }
+                    </td>
+                </tr>
+            `).join('');
+        } catch (err) {
+            tbody.innerHTML = `<tr><td colspan="3" class="text-danger">${this.escapeHTML(err.message)}</td></tr>`;
+        }
+    },
+
+    async handleStartWahaSession() {
+        try {
+            const res = await API.startWahaSession();
+            this.showToast(res.message || 'Session started', 'success');
+            await this.handleCheckWahaStatus();
+            setTimeout(() => this.handleLoadWahaQr(), 1500);
+        } catch (err) {
+            this.showToast(err.message, 'error');
+        }
+    },
+
+    async handleLoadWahaQr() {
+        const box = document.getElementById('waha-qr-box');
+        if (box) box.textContent = 'Loading QR code...';
+        try {
+            const res = await API.getWahaQr();
+            if (res && res.qr_data_url && box) {
+                box.innerHTML = `<img src="${res.qr_data_url}" alt="WAHA WhatsApp QR Code" style="max-width:220px; width:100%; border-radius:8px; background:#fff; padding:8px;">`;
+            } else if (box) {
+                box.textContent = (res && res.message) || 'QR code not available';
+            }
+        } catch (err) {
+            if (box) box.textContent = err.message;
+            this.showToast(err.message, 'warning');
+        }
     },
 
     async loadWahaSettingsIntoUI() {

@@ -5,6 +5,7 @@ Lightweight, zero-dependency HTTP client for self-hosted WAHA (WhatsApp HTTP API
 Sends non-blocking background notifications so an offline WAHA container never
 interrupts factory sanitation operations.
 """
+import base64
 import json
 import os
 import re
@@ -116,6 +117,66 @@ def check_waha_status(settings: dict) -> dict:
         return {'connected': False, 'status': f'HTTP_{e.code}', 'message': f'WAHA returned HTTP {e.code}'}
     except Exception as e:
         return {'connected': False, 'status': 'OFFLINE', 'message': f'Cannot reach WAHA at {base_url}: {e}'}
+
+
+def start_waha_session(settings: dict) -> dict:
+    """Start (or create & start) the configured WAHA session."""
+    base_url = (settings.get('waha_url') or '').rstrip('/')
+    session = settings.get('waha_session') or 'default'
+    api_key = settings.get('waha_api_key') or ''
+    if not base_url:
+        return {'ok': False, 'message': 'WAHA URL is not configured'}
+
+    try:
+        code, body = _waha_request(
+            f'{base_url}/api/sessions/start',
+            method='POST',
+            api_key=api_key,
+            payload={'name': session},
+            timeout=10,
+        )
+        status_str = body.get('status', 'STARTING') if isinstance(body, dict) else 'STARTING'
+        return {'ok': 200 <= code < 300, 'status': status_str, 'message': f'Session "{session}" status: {status_str}'}
+    except urllib.error.HTTPError as e:
+        err_body = e.read().decode('utf-8', errors='replace')[:200]
+        # 422 often means session is already started
+        if e.code == 422:
+            return {'ok': True, 'status': 'ALREADY_STARTED', 'message': f'Session "{session}" is already running'}
+        return {'ok': False, 'status': f'HTTP_{e.code}', 'message': f'WAHA HTTP {e.code}: {err_body}'}
+    except Exception as e:
+        return {'ok': False, 'status': 'OFFLINE', 'message': f'Cannot reach WAHA at {base_url}: {e}'}
+
+
+def get_waha_qr(settings: dict) -> dict:
+    """Fetch the WhatsApp login QR code PNG from WAHA as a base64 data URI."""
+    base_url = (settings.get('waha_url') or '').rstrip('/')
+    session = settings.get('waha_session') or 'default'
+    api_key = settings.get('waha_api_key') or ''
+    if not base_url:
+        return {'ok': False, 'message': 'WAHA URL is not configured'}
+
+    url = f'{base_url}/api/{session}/auth/qr?format=image'
+    headers = {'Accept': 'image/png, application/json'}
+    if api_key:
+        headers['X-Api-Key'] = api_key
+    req = urllib.request.Request(url, headers=headers, method='GET')
+    try:
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            content_type = resp.headers.get('Content-Type', '')
+            raw = resp.read()
+            if 'image/' in content_type or raw[:4] == b'\x89PNG':
+                b64 = base64.b64encode(raw).decode('ascii')
+                return {'ok': True, 'qr_data_url': f'data:image/png;base64,{b64}'}
+            data = json.loads(raw.decode('utf-8', errors='replace'))
+            if isinstance(data, dict) and data.get('data'):
+                mime = data.get('mimetype', 'image/png')
+                return {'ok': True, 'qr_data_url': f"data:{mime};base64,{data['data']}"}
+            return {'ok': False, 'message': 'QR code not available yet (session may already be connected or still starting)'}
+    except urllib.error.HTTPError as e:
+        err_body = e.read().decode('utf-8', errors='replace')[:200]
+        return {'ok': False, 'message': f'QR not available (HTTP {e.code}): {err_body}'}
+    except Exception as e:
+        return {'ok': False, 'message': f'Cannot reach WAHA at {base_url}: {e}'}
 
 
 def send_whatsapp_text(settings: dict, phone: str, text: str) -> tuple[bool, str]:
