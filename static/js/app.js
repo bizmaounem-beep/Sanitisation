@@ -3989,11 +3989,23 @@ const App = {
                         </div>
                         <div class="form-group" style="margin-bottom:16px;">
                             <label data-i18n="waha_events_label">Notification Events</label>
-                            <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap:6px; margin-top:4px;">
-                                <label class="step-checklist-item" style="margin:0;"><input type="checkbox" id="waha-ev-assigned" class="step-checklist-checkbox"><span data-i18n="waha_ev_assigned">Task assigned to worker</span></label>
-                                <label class="step-checklist-item" style="margin:0;"><input type="checkbox" id="waha-ev-submitted" class="step-checklist-checkbox"><span data-i18n="waha_ev_submitted">Task submitted for validation</span></label>
-                                <label class="step-checklist-item" style="margin:0;"><input type="checkbox" id="waha-ev-validated" class="step-checklist-checkbox"><span data-i18n="waha_ev_validated">Task approved or rejected</span></label>
-                                <label class="step-checklist-item" style="margin:0;"><input type="checkbox" id="waha-ev-low-stock" class="step-checklist-checkbox"><span data-i18n="waha_ev_low_stock">Low stock alerts</span></label>
+                            <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap:8px; margin-top:4px;">
+                                <label class="step-checklist-item" style="margin:0; align-items:flex-start;">
+                                    <input type="checkbox" id="waha-ev-assigned" class="step-checklist-checkbox" style="margin-top:3px;">
+                                    <span><span data-i18n="waha_ev_assigned" style="display:block; color:var(--text-primary);">Task assigned to worker</span><small data-i18n="waha_ev_assigned_hint" style="color:var(--text-muted); font-size:11px;">Sent to assigned worker &amp; supervisor</small></span>
+                                </label>
+                                <label class="step-checklist-item" style="margin:0; align-items:flex-start;">
+                                    <input type="checkbox" id="waha-ev-submitted" class="step-checklist-checkbox" style="margin-top:3px;">
+                                    <span><span data-i18n="waha_ev_submitted" style="display:block; color:var(--text-primary);">Task submitted for validation</span><small data-i18n="waha_ev_submitted_hint" style="color:var(--text-muted); font-size:11px;">Sent to validators &amp; task supervisor</small></span>
+                                </label>
+                                <label class="step-checklist-item" style="margin:0; align-items:flex-start;">
+                                    <input type="checkbox" id="waha-ev-validated" class="step-checklist-checkbox" style="margin-top:3px;">
+                                    <span><span data-i18n="waha_ev_validated" style="display:block; color:var(--text-primary);">Task approved or rejected</span><small data-i18n="waha_ev_validated_hint" style="color:var(--text-muted); font-size:11px;">Sent to assigned worker</small></span>
+                                </label>
+                                <label class="step-checklist-item" style="margin:0; align-items:flex-start;">
+                                    <input type="checkbox" id="waha-ev-low-stock" class="step-checklist-checkbox" style="margin-top:3px;">
+                                    <span><span data-i18n="waha_ev_low_stock" style="display:block; color:var(--text-primary);">Low stock alerts</span><small data-i18n="waha_ev_low_stock_hint" style="color:var(--text-muted); font-size:11px;">Sent to coordinators &amp; supervisors</small></span>
+                                </label>
                             </div>
                         </div>
                         <div style="display:flex; gap:8px; flex-wrap:wrap;">
@@ -4023,6 +4035,47 @@ const App = {
                                 ${Icons.send(14)} <span data-i18n="waha_btn_test">Send Test</span>
                             </button>
                         </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- WhatsApp Group Notifications -->
+            <div class="glass-panel mt-24">
+                <div class="flex-between" style="margin-bottom:12px; flex-wrap:wrap; gap:8px;">
+                    <div>
+                        <h3 data-i18n="waha_group_title">WhatsApp Group Notifications</h3>
+                        <p data-i18n="waha_group_desc" style="color:var(--text-secondary); font-size:12px; margin-top:4px;">Create a WhatsApp group on your phone, click Load Groups, select it, and choose which events are posted to the group.</p>
+                    </div>
+                    <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                        <button type="button" class="btn btn-secondary btn-sm" onclick="App.handleLoadWahaGroups()" data-i18n="waha_btn_load_groups">Load Groups</button>
+                        <button type="button" class="btn btn-secondary btn-sm" onclick="App.handleSendWahaGroupTest()">${Icons.send(14)} <span data-i18n="waha_btn_test_group">Test Group</span></button>
+                        <button type="button" class="btn btn-primary btn-sm" onclick="document.getElementById('waha-settings-form').requestSubmit()" data-i18n="waha_btn_save">Save WAHA Settings</button>
+                    </div>
+                </div>
+                <div class="grid-2" style="gap:12px; margin-bottom:12px;">
+                    <div class="form-group" style="margin-bottom:0;">
+                        <label data-i18n="waha_group_id_label">WhatsApp Group ID (@g.us)</label>
+                        <div style="display:flex; flex-direction:column; gap:8px;">
+                            <select id="waha-group-picker" class="form-control" style="display:none;" onchange="if(this.value) document.getElementById('waha-group-id').value = this.value;"></select>
+                            <input type="text" id="waha-group-id" class="form-control" dir="ltr" placeholder="120363000000000000@g.us">
+                        </div>
+                    </div>
+                    <div class="form-group" style="margin-bottom:0;">
+                        <label data-i18n="waha_group_lang_label">Group Message Language</label>
+                        <select id="waha-group-lang" class="form-control">
+                            <option value="en">English</option>
+                            <option value="fr">Français</option>
+                            <option value="ar">العربية</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="form-group" style="margin-bottom:0;">
+                    <label data-i18n="waha_group_events_label">Events to Post to Group</label>
+                    <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap:6px; margin-top:4px;">
+                        <label class="step-checklist-item" style="margin:0;"><input type="checkbox" id="waha-group-assigned" class="step-checklist-checkbox"><span data-i18n="waha_ev_assigned">Task assigned to worker</span></label>
+                        <label class="step-checklist-item" style="margin:0;"><input type="checkbox" id="waha-group-submitted" class="step-checklist-checkbox"><span data-i18n="waha_ev_submitted">Task submitted for validation</span></label>
+                        <label class="step-checklist-item" style="margin:0;"><input type="checkbox" id="waha-group-validated" class="step-checklist-checkbox"><span data-i18n="waha_ev_validated">Task approved or rejected</span></label>
+                        <label class="step-checklist-item" style="margin:0;"><input type="checkbox" id="waha-group-low-stock" class="step-checklist-checkbox"><span data-i18n="waha_ev_low_stock">Low stock alerts</span></label>
                     </div>
                 </div>
             </div>
@@ -4186,6 +4239,12 @@ const App = {
             setChk('waha-ev-submitted', s.waha_notify_submitted);
             setChk('waha-ev-validated', s.waha_notify_validated);
             setChk('waha-ev-low-stock', s.waha_notify_low_stock);
+            setVal('waha-group-id', s.waha_group_id || '');
+            setVal('waha-group-lang', s.waha_group_lang || 'en');
+            setChk('waha-group-assigned', s.waha_group_assigned);
+            setChk('waha-group-submitted', s.waha_group_submitted);
+            setChk('waha-group-validated', s.waha_group_validated);
+            setChk('waha-group-low-stock', s.waha_group_low_stock);
             setVal('waha-tpl-assigned', s.waha_tpl_assigned || '');
             setVal('waha-tpl-submitted', s.waha_tpl_submitted || '');
             setVal('waha-tpl-approved', s.waha_tpl_validated_approved || '');
@@ -4197,6 +4256,43 @@ const App = {
             }
         } catch (err) {
             console.error('Failed to load WAHA settings:', err);
+        }
+    },
+
+    async handleLoadWahaGroups() {
+        const picker = document.getElementById('waha-group-picker');
+        try {
+            const res = await API.getWahaGroups();
+            const groups = (res && res.groups) || [];
+            if (picker) {
+                if (groups.length > 0) {
+                    const currentId = document.getElementById('waha-group-id')?.value.trim() || '';
+                    picker.innerHTML = `<option value="">-- Select a WhatsApp Group (${groups.length}) --</option>` +
+                        groups.map(g => `<option value="${this.escapeHTML(g.id)}" ${g.id === currentId ? 'selected' : ''}>${this.escapeHTML(g.name)}</option>`).join('');
+                    picker.style.display = 'block';
+                } else {
+                    picker.style.display = 'none';
+                }
+            }
+            this.showToast(res.message || `Loaded ${groups.length} group(s)`, groups.length > 0 ? 'success' : 'warning');
+        } catch (err) {
+            this.showToast(err.message, 'error');
+        }
+    },
+
+    async handleSendWahaGroupTest() {
+        const groupId = document.getElementById('waha-group-id')?.value.trim();
+        if (!groupId) {
+            this.showToast('Select or enter a WhatsApp Group ID (@g.us) first', 'warning');
+            return;
+        }
+        try {
+            const res = await API.sendWahaTest(groupId, 'Test group notification from Sanitation Operations.');
+            this.showToast(res.message || 'Test message sent to group', 'success');
+            await this.loadWahaDeliveryLogs();
+        } catch (err) {
+            this.showToast(err.message, 'error');
+            await this.loadWahaDeliveryLogs();
         }
     },
 
@@ -4221,9 +4317,10 @@ const App = {
                 const badgeClass = l.action === 'WAHA_SENT' || l.action === 'TEST_WAHA_MESSAGE'
                     ? 'badge-active'
                     : (l.action === 'WAHA_SKIPPED' ? 'badge-assigned' : 'badge-inactive');
+                const ts = l.created_at || l.timestamp || '';
                 return `
                     <tr>
-                        <td class="mono-num" style="white-space:nowrap;">${this.escapeHTML(new Date(l.timestamp).toLocaleString(i18n.currentLang))}</td>
+                        <td class="mono-num" style="white-space:nowrap;">${this.escapeHTML(ts ? new Date(ts).toLocaleString(i18n.currentLang) : '')}</td>
                         <td><span class="status-badge ${badgeClass}">${this.escapeHTML(l.action)}</span></td>
                         <td style="font-size:13px;"><bdi>${this.escapeHTML(l.details || '')}</bdi></td>
                     </tr>
@@ -4245,6 +4342,12 @@ const App = {
             waha_notify_submitted: document.getElementById('waha-ev-submitted').checked,
             waha_notify_validated: document.getElementById('waha-ev-validated').checked,
             waha_notify_low_stock: document.getElementById('waha-ev-low-stock').checked,
+            waha_group_id: (document.getElementById('waha-group-id')?.value || '').trim(),
+            waha_group_lang: document.getElementById('waha-group-lang')?.value || 'en',
+            waha_group_assigned: Boolean(document.getElementById('waha-group-assigned')?.checked),
+            waha_group_submitted: Boolean(document.getElementById('waha-group-submitted')?.checked),
+            waha_group_validated: Boolean(document.getElementById('waha-group-validated')?.checked),
+            waha_group_low_stock: Boolean(document.getElementById('waha-group-low-stock')?.checked),
             waha_tpl_assigned: document.getElementById('waha-tpl-assigned')?.value || '',
             waha_tpl_submitted: document.getElementById('waha-tpl-submitted')?.value || '',
             waha_tpl_validated_approved: document.getElementById('waha-tpl-approved')?.value || '',

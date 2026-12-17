@@ -381,6 +381,10 @@ const API = {
         return this.request('/api/settings/waha/logs');
     },
 
+    async getWahaGroups() {
+        return this.request('/api/settings/waha/groups');
+    },
+
     async updateProfile(profileData) {
         const data = await this.request('/api/users/profile', {
             method: 'PUT',

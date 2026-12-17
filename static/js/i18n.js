@@ -269,7 +269,18 @@ const i18n = {
             waha_tpl_low_stock: "Low Stock Alert Message",
             waha_btn_reset_templates: "Reset to Defaults",
             waha_logs_title: "Recent WhatsApp Delivery Log",
-            waha_btn_refresh_logs: "Refresh Log"
+            waha_btn_refresh_logs: "Refresh Log",
+            waha_group_title: "WhatsApp Group Notifications",
+            waha_group_desc: "Create a WhatsApp group on your phone, click Load Groups, select it, and choose which events are posted to the group.",
+            waha_group_id_label: "WhatsApp Group ID (@g.us)",
+            waha_group_lang_label: "Group Message Language",
+            waha_group_events_label: "Events to Post to Group",
+            waha_btn_load_groups: "Load Groups",
+            waha_btn_test_group: "Test Group",
+            waha_ev_assigned_hint: "Sent to assigned worker & supervisor",
+            waha_ev_submitted_hint: "Sent to validators & task supervisor",
+            waha_ev_validated_hint: "Sent to assigned worker",
+            waha_ev_low_stock_hint: "Sent to coordinators & supervisors"
         },
         fr: {
             app_title: "Système de Gestion de l'Assainissement",
@@ -525,7 +536,18 @@ const i18n = {
             waha_tpl_low_stock: "Message d'alerte de stock bas",
             waha_btn_reset_templates: "Réinitialiser par défaut",
             waha_logs_title: "Journal récent des envois WhatsApp",
-            waha_btn_refresh_logs: "Actualiser le journal"
+            waha_btn_refresh_logs: "Actualiser le journal",
+            waha_group_title: "Notifications de groupe WhatsApp",
+            waha_group_desc: "Créez un groupe WhatsApp sur votre téléphone, cliquez sur Charger les groupes, sélectionnez-le et choisissez les événements à publier.",
+            waha_group_id_label: "ID du groupe WhatsApp (@g.us)",
+            waha_group_lang_label: "Langue des messages du groupe",
+            waha_group_events_label: "Événements publiés dans le groupe",
+            waha_btn_load_groups: "Charger les groupes",
+            waha_btn_test_group: "Tester le groupe",
+            waha_ev_assigned_hint: "Envoyé à l'opérateur assigné et au superviseur",
+            waha_ev_submitted_hint: "Envoyé aux validateurs et au superviseur",
+            waha_ev_validated_hint: "Envoyé à l'opérateur assigné",
+            waha_ev_low_stock_hint: "Envoyé aux coordinateurs et superviseurs"
         },
         ar: {
             app_title: "نظام إدارة عمليات التعقيم والنظافة",
@@ -781,7 +803,18 @@ const i18n = {
             waha_tpl_low_stock: "رسالة تنبيه نقص المخزون",
             waha_btn_reset_templates: "استعادة الافتراضي",
             waha_logs_title: "سجل إرسال واتساب الأخير",
-            waha_btn_refresh_logs: "تحديث السجل"
+            waha_btn_refresh_logs: "تحديث السجل",
+            waha_group_title: "إشعارات مجموعة واتساب",
+            waha_group_desc: "أنشئ مجموعة واتساب على هاتفك، اضغط على تحميل المجموعات، اخترها ثم حدد الأحداث التي تُرسل إلى المجموعة.",
+            waha_group_id_label: "معرّف مجموعة واتساب (@g.us)",
+            waha_group_lang_label: "لغة رسائل المجموعة",
+            waha_group_events_label: "الأحداث المرسلة للمجموعة",
+            waha_btn_load_groups: "تحميل المجموعات",
+            waha_btn_test_group: "اختبار المجموعة",
+            waha_ev_assigned_hint: "تُرسل للعامل المكلّف والمشرف",
+            waha_ev_submitted_hint: "تُرسل للمعتمدين ومشرف المهمة",
+            waha_ev_validated_hint: "تُرسل للعامل المكلّف",
+            waha_ev_low_stock_hint: "تُرسل للمنسقين والمشرفين"
         }
     },
     

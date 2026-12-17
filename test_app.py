@@ -991,5 +991,70 @@ class SanitationSystemTestCase(unittest.TestCase):
             200
         )
 
+    def test_waha_group_routing_and_listing(self):
+        """WhatsApp Group ID can be configured, listed via /api/settings/waha/groups, and receives group-only events."""
+        from unittest.mock import patch
+
+        admin_tok = json.loads(self.client.post('/api/auth/login', json={'username': 'Admin', 'password': 'Admin2026'}).data)['token']
+        worker_tok = json.loads(self.client.post('/api/auth/login', json={'username': 'worker1', 'password': 'password'}).data)['token']
+        group_jid = '120363999888777666@g.us'
+
+        # List groups endpoint delegates to list_waha_groups
+        with patch('app.list_waha_groups', return_value={'ok': True, 'groups': [{'id': group_jid, 'name': 'Sanitation Team'}], 'message': 'Loaded 1'}):
+            g_resp = self.client.get('/api/settings/waha/groups', headers={'Authorization': f'Bearer {admin_tok}'})
+            self.assertEqual(g_resp.status_code, 200)
+            self.assertEqual(json.loads(g_resp.data)['groups'][0]['id'], group_jid)
+
+        # Configure GROUP-ONLY notifications (individual notifications OFF, group notifications ON)
+        cfg_resp = self.client.put('/api/settings/waha', headers={'Authorization': f'Bearer {admin_tok}'}, json={
+            'waha_enabled': True,
+            'waha_notify_assigned': False,
+            'waha_notify_submitted': False,
+            'waha_notify_validated': False,
+            'waha_notify_low_stock': False,
+            'waha_group_id': group_jid,
+            'waha_group_lang': 'en',
+            'waha_group_assigned': True,
+            'waha_group_submitted': True,
+            'waha_group_validated': True,
+            'waha_group_low_stock': True,
+        })
+        self.assertEqual(cfg_resp.status_code, 200)
+        cfg = json.loads(cfg_resp.data)
+        self.assertEqual(cfg['waha_group_id'], group_jid)
+        self.assertTrue(cfg['waha_group_assigned'])
+
+        with patch('app.dispatch_whatsapp_messages') as mock_dispatch:
+            # 1. Task assigned -> group receives it even when individual notify is off
+            r = self.client.post('/api/tasks', headers={'Authorization': f'Bearer {admin_tok}'}, json={
+                'node_id': 6, 'protocol_id': 1, 'worker_id': 3
+            })
+            self.assertEqual(r.status_code, 200)
+            self.assertEqual(mock_dispatch.call_count, 1)
+            self.assertEqual(mock_dispatch.call_args[0][1][0][0], group_jid)
+
+            tasks = json.loads(self.client.get('/api/tasks', headers={'Authorization': f'Bearer {worker_tok}'}).data)
+            tid = tasks[0]['id']
+            self.client.post(f'/api/tasks/{tid}/status', headers={'Authorization': f'Bearer {worker_tok}'}, json={'status': 'accepted'})
+            self.client.post(f'/api/tasks/{tid}/status', headers={'Authorization': f'Bearer {worker_tok}'}, json={'status': 'in_progress'})
+
+            # 2. Task submitted + low stock -> group receives both
+            mock_dispatch.reset_mock()
+            r = self.client.post(f'/api/tasks/{tid}/submit', headers={'Authorization': f'Bearer {worker_tok}'}, json={
+                'notes': 'Group check',
+                'consumptions': [{'item_id': 1, 'quantity': 100.0}]
+            })
+            self.assertEqual(r.status_code, 200)
+            self.assertEqual(mock_dispatch.call_count, 2)
+            self.assertEqual(mock_dispatch.call_args_list[0][0][1][0][0], group_jid)
+            self.assertEqual(mock_dispatch.call_args_list[1][0][1][0][0], group_jid)
+
+            # 3. Task validated -> group receives it
+            mock_dispatch.reset_mock()
+            r = self.client.post(f'/api/tasks/{tid}/validate', headers={'Authorization': f'Bearer {admin_tok}'}, json={'approved': True})
+            self.assertEqual(r.status_code, 200)
+            self.assertEqual(mock_dispatch.call_count, 1)
+            self.assertEqual(mock_dispatch.call_args[0][1][0][0], group_jid)
+
 if __name__ == '__main__':
     unittest.main()

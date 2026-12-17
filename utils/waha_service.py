@@ -26,6 +26,12 @@ DEFAULT_WAHA_SETTINGS = {
     'waha_notify_submitted': '1',
     'waha_notify_validated': '1',
     'waha_notify_low_stock': '1',
+    'waha_group_id': '',
+    'waha_group_lang': 'en',
+    'waha_group_assigned': '0',
+    'waha_group_submitted': '0',
+    'waha_group_validated': '0',
+    'waha_group_low_stock': '0',
     'waha_tpl_assigned': '',
     'waha_tpl_submitted': '',
     'waha_tpl_validated_approved': '',
@@ -209,6 +215,56 @@ def get_waha_qr(settings: dict) -> dict:
         return {'ok': False, 'message': f'Cannot reach WAHA at {base_url}: {e}'}
 
 
+def list_waha_groups(settings: dict) -> dict:
+    """Fetch WhatsApp groups from WAHA so the coordinator can pick a target group."""
+    base_url = (settings.get('waha_url') or '').rstrip('/')
+    session = settings.get('waha_session') or 'default'
+    api_key = settings.get('waha_api_key') or ''
+    if not base_url:
+        return {'ok': False, 'groups': [], 'message': 'WAHA URL is not configured'}
+
+    def _extract_groups(data) -> list[dict]:
+        items = data if isinstance(data, list) else (data.get('groups') or data.get('chats') or [] if isinstance(data, dict) else [])
+        groups = []
+        seen = set()
+        for g in items:
+            if not isinstance(g, dict):
+                continue
+            raw_id = g.get('id') or g.get('JID') or g.get('jid') or ''
+            if isinstance(raw_id, dict):
+                raw_id = raw_id.get('_serialized') or raw_id.get('user') or ''
+            gid = str(raw_id).strip()
+            if not gid or '@g.us' not in gid or gid in seen:
+                continue
+            seen.add(gid)
+            name = (g.get('subject') or g.get('name') or g.get('Name') or gid).strip()
+            groups.append({'id': gid, 'name': name})
+        groups.sort(key=lambda x: x['name'].lower())
+        return groups
+
+    last_err = ''
+    for path in (f'{base_url}/api/{session}/groups', f'{base_url}/api/{session}/chats'):
+        try:
+            code, data = _waha_request(path, method='GET', api_key=api_key, timeout=10)
+            if 200 <= code < 300:
+                groups = _extract_groups(data)
+                return {
+                    'ok': True,
+                    'groups': groups,
+                    'message': f'Loaded {len(groups)} WhatsApp group(s)' if groups else 'No WhatsApp groups found on this account',
+                }
+        except urllib.error.HTTPError as e:
+            err_body = e.read().decode('utf-8', errors='replace')[:200]
+            last_err = f'WAHA HTTP {e.code}: {err_body}'
+            if e.code in (401, 403):
+                return {'ok': False, 'groups': [], 'message': last_err}
+        except Exception as e:
+            last_err = f'Cannot reach WAHA at {base_url}: {e}'
+            return {'ok': False, 'groups': [], 'message': last_err}
+
+    return {'ok': False, 'groups': [], 'message': last_err or 'Could not load WhatsApp groups'}
+
+
 def send_whatsapp_text(settings: dict, phone: str, text: str) -> tuple[bool, str]:
     """Send a single WhatsApp text message via WAHA synchronously."""
     base_url = (settings.get('waha_url') or '').rstrip('/')
@@ -290,23 +346,29 @@ def build_task_assigned_msg(
             'supervisor': supervisor_name,
         })
     if lang == 'fr':
+        worker_line = f"\nAssigné à : {worker_name}" if worker_name else ""
         return (
             f"Nouvelle tâche d'assainissement #{task_id}\n"
             f"Protocole : {protocol_name}\n"
-            f"Zone / Machine : {node_name}\n"
+            f"Zone / Machine : {node_name}"
+            f"{worker_line}\n"
             f"Superviseur : {supervisor_name}"
         )
     if lang == 'ar':
+        worker_line = f"\nالمكلّف: {worker_name}" if worker_name else ""
         return (
             f"مهمة تعقيم جديدة #{task_id}\n"
             f"البروتوكول: {protocol_name}\n"
-            f"المنطقة / الآلة: {node_name}\n"
+            f"المنطقة / الآلة: {node_name}"
+            f"{worker_line}\n"
             f"المشرف: {supervisor_name}"
         )
+    worker_line = f"\nAssigned to: {worker_name}" if worker_name else ""
     return (
         f"New Sanitation Task #{task_id}\n"
         f"Protocol: {protocol_name}\n"
-        f"Area / Machine: {node_name}\n"
+        f"Area / Machine: {node_name}"
+        f"{worker_line}\n"
         f"Supervisor: {supervisor_name}"
     )
 

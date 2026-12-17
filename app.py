@@ -34,6 +34,7 @@ from utils.waha_service import (
     check_waha_status,
     start_waha_session,
     get_waha_qr,
+    list_waha_groups,
     send_whatsapp_text,
     dispatch_whatsapp_messages,
     build_task_assigned_msg,
@@ -1068,12 +1069,18 @@ def _waha_log_callback(actor_id, actor_username, actor_role, event_label):
 
 
 def _notify_low_stock_if_needed(db, item_ids):
-    """Send WAHA low-stock alerts to coordinators/supervisors for items at or below threshold."""
+    """Send WAHA low-stock alerts to coordinators/supervisors and/or WhatsApp Group for items at or below threshold."""
     if not item_ids:
         return
     settings = load_waha_settings(db)
-    if settings.get('waha_enabled') != '1' or settings.get('waha_notify_low_stock') != '1':
+    if settings.get('waha_enabled') != '1':
         return
+    send_indiv = settings.get('waha_notify_low_stock') == '1'
+    group_id = (settings.get('waha_group_id') or '').strip()
+    send_group = bool(group_id) and settings.get('waha_group_low_stock') == '1'
+    if not send_indiv and not send_group:
+        return
+
     ph = ','.join('?' * len(item_ids))
     low_items = db.execute(
         f"SELECT name, stock, min_stock, unit FROM inventory WHERE id IN ({ph}) AND is_active = 1 AND stock <= min_stock",
@@ -1081,22 +1088,35 @@ def _notify_low_stock_if_needed(db, item_ids):
     ).fetchall()
     if not low_items:
         return
-    recipients = db.execute(
-        "SELECT phone, language FROM users WHERE role IN ('coordinator', 'supervisor') AND is_active = 1 AND phone IS NOT NULL AND phone != ''"
-    ).fetchall()
+
     tpl = settings.get('waha_tpl_low_stock', '')
+    group_lang = settings.get('waha_group_lang') or 'en'
     messages = []
-    for item in low_items:
-        for r in recipients:
-            msg = build_low_stock_msg(r['language'] or 'en', item['name'], item['stock'], item['min_stock'], item['unit'], custom_template=tpl)
-            messages.append((r['phone'], msg))
-    dispatch_whatsapp_messages(settings, messages, on_result=_waha_log_callback(None, 'system', 'system', 'LOW_STOCK'))
+    if send_indiv:
+        recipients = db.execute(
+            "SELECT phone, language FROM users WHERE role IN ('coordinator', 'supervisor') AND is_active = 1 AND phone IS NOT NULL AND phone != ''"
+        ).fetchall()
+        for item in low_items:
+            for r in recipients:
+                msg = build_low_stock_msg(r['language'] or 'en', item['name'], item['stock'], item['min_stock'], item['unit'], custom_template=tpl)
+                messages.append((r['phone'], msg))
+    if send_group:
+        for item in low_items:
+            msg = build_low_stock_msg(group_lang, item['name'], item['stock'], item['min_stock'], item['unit'], custom_template=tpl)
+            messages.append((group_id, msg))
+    if messages:
+        dispatch_whatsapp_messages(settings, messages, on_result=_waha_log_callback(None, 'system', 'system', 'LOW_STOCK'))
 
 
 def _notify_task_assignment(db, current_user, task_id, protocol_id, node_id, worker_id, supervisor_id, notify_supervisor=False):
-    """Send WAHA WhatsApp assignment notifications to the assigned executor (and assigned supervisor if requested)."""
+    """Send WAHA WhatsApp assignment notifications to the assigned executor, supervisor, and/or WhatsApp Group."""
     settings = load_waha_settings(db)
-    if settings.get('waha_enabled') != '1' or settings.get('waha_notify_assigned') != '1':
+    if settings.get('waha_enabled') != '1':
+        return
+    send_indiv = settings.get('waha_notify_assigned') == '1'
+    group_id = (settings.get('waha_group_id') or '').strip()
+    send_group = bool(group_id) and settings.get('waha_group_assigned') == '1'
+    if not send_indiv and not send_group:
         return
 
     proto_row = db.execute("SELECT name, name_fr, name_ar FROM protocols WHERE id = ?", (protocol_id,)).fetchone()
@@ -1119,20 +1139,26 @@ def _notify_task_assignment(db, current_user, task_id, protocol_id, node_id, wor
         return proto_row['name']
 
     messages = []
-    if worker_row and worker_row['phone']:
-        lang = worker_row['language'] or 'en'
-        msg = build_task_assigned_msg(lang, task_id, _proto_for(lang), n_name, s_name, worker_name=w_name, custom_template=tpl)
-        messages.append((worker_row['phone'], msg))
-    else:
-        log_audit(current_user['id'], current_user['username'], current_user['role'], 'WAHA_SKIPPED',
-                  f"[TASK_ASSIGNED #{task_id}] Assignee {w_name} has no WhatsApp phone number configured")
-        db.commit()
-
-    if notify_supervisor and sup_row and str(supervisor_id) != str(worker_id) and str(supervisor_id) != str(current_user['id']):
-        if sup_row['phone']:
-            lang = sup_row['language'] or 'en'
+    if send_indiv:
+        if worker_row and worker_row['phone']:
+            lang = worker_row['language'] or 'en'
             msg = build_task_assigned_msg(lang, task_id, _proto_for(lang), n_name, s_name, worker_name=w_name, custom_template=tpl)
-            messages.append((sup_row['phone'], msg))
+            messages.append((worker_row['phone'], msg))
+        else:
+            log_audit(current_user['id'], current_user['username'], current_user['role'], 'WAHA_SKIPPED',
+                      f"[TASK_ASSIGNED #{task_id}] Assignee {w_name} has no WhatsApp phone number configured")
+            db.commit()
+
+        if notify_supervisor and sup_row and str(supervisor_id) != str(worker_id) and str(supervisor_id) != str(current_user['id']):
+            if sup_row['phone']:
+                lang = sup_row['language'] or 'en'
+                msg = build_task_assigned_msg(lang, task_id, _proto_for(lang), n_name, s_name, worker_name=w_name, custom_template=tpl)
+                messages.append((sup_row['phone'], msg))
+
+    if send_group:
+        glang = settings.get('waha_group_lang') or 'en'
+        gmsg = build_task_assigned_msg(glang, task_id, _proto_for(glang), n_name, s_name, worker_name=w_name, custom_template=tpl)
+        messages.append((group_id, gmsg))
 
     if messages:
         dispatch_whatsapp_messages(
@@ -1435,31 +1461,46 @@ def task_submit(task_id):
 
     # WAHA notifications: Task submitted for validation + Low stock alerts
     settings = load_waha_settings(db)
-    if settings.get('waha_enabled') == '1' and settings.get('waha_notify_submitted') == '1':
+    send_indiv_sub = settings.get('waha_enabled') == '1' and settings.get('waha_notify_submitted') == '1'
+    group_id = (settings.get('waha_group_id') or '').strip()
+    send_group_sub = settings.get('waha_enabled') == '1' and bool(group_id) and settings.get('waha_group_submitted') == '1'
+    if send_indiv_sub or send_group_sub:
         proto_row = db.execute("SELECT name, name_fr, name_ar FROM protocols WHERE id = ?", (task['protocol_id'],)).fetchone()
         node_row = db.execute("SELECT name FROM facility_nodes WHERE id = ?", (task['node_id'],)).fetchone()
         sup_row = db.execute("SELECT name FROM users WHERE id = ?", (task['supervisor_id'],)).fetchone()
         n_name = node_row['name'] if node_row else f"Node #{task['node_id']}"
         s_name = sup_row['name'] if sup_row else ''
         tpl = settings.get('waha_tpl_submitted', '')
-        recipients = db.execute(
-            "SELECT DISTINCT phone, language FROM users "
-            "WHERE is_active = 1 AND phone IS NOT NULL AND phone != '' "
-            "AND (role = 'validator' OR id = ?)",
-            (task['supervisor_id'],)
-        ).fetchall()
+
+        def _proto_sub(lang):
+            if not proto_row:
+                return f"Protocol #{task['protocol_id']}"
+            if lang == 'fr' and proto_row['name_fr']:
+                return proto_row['name_fr']
+            if lang == 'ar' and proto_row['name_ar']:
+                return proto_row['name_ar']
+            return proto_row['name']
+
         messages = []
-        for r in recipients:
-            lang = r['language'] or 'en'
-            p_name = (proto_row['name_fr'] if lang == 'fr' and proto_row and proto_row['name_fr']
-                      else proto_row['name_ar'] if lang == 'ar' and proto_row and proto_row['name_ar']
-                      else (proto_row['name'] if proto_row else f"Protocol #{task['protocol_id']}"))
-            messages.append((r['phone'], build_task_submitted_msg(lang, task_id, p_name, n_name, current_user['name'], supervisor_name=s_name, custom_template=tpl)))
-        dispatch_whatsapp_messages(
-            settings,
-            messages,
-            on_result=_waha_log_callback(current_user['id'], current_user['username'], current_user['role'], f'TASK_SUBMITTED #{task_id}')
-        )
+        if send_indiv_sub:
+            recipients = db.execute(
+                "SELECT DISTINCT phone, language FROM users "
+                "WHERE is_active = 1 AND phone IS NOT NULL AND phone != '' "
+                "AND (role = 'validator' OR id = ?)",
+                (task['supervisor_id'],)
+            ).fetchall()
+            for r in recipients:
+                lang = r['language'] or 'en'
+                messages.append((r['phone'], build_task_submitted_msg(lang, task_id, _proto_sub(lang), n_name, current_user['name'], supervisor_name=s_name, custom_template=tpl)))
+        if send_group_sub:
+            glang = settings.get('waha_group_lang') or 'en'
+            messages.append((group_id, build_task_submitted_msg(glang, task_id, _proto_sub(glang), n_name, current_user['name'], supervisor_name=s_name, custom_template=tpl)))
+        if messages:
+            dispatch_whatsapp_messages(
+                settings,
+                messages,
+                on_result=_waha_log_callback(current_user['id'], current_user['username'], current_user['role'], f'TASK_SUBMITTED #{task_id}')
+            )
 
     consumed_ids = [c['item_id'] for c in consumptions if float(c.get('quantity', 0)) > 0]
     _notify_low_stock_if_needed(db, consumed_ids)
@@ -1492,27 +1533,50 @@ def task_validate(task_id):
         log_audit(current_user['id'], current_user['username'], current_user['role'], 'VALIDATE_TASK_REJECT', f"Task #{task_id} rejected. Reason: {rejection_reason}")
         db.commit()
 
-    # WAHA notification: Task approved or rejected -> worker
+    # WAHA notification: Task approved or rejected -> worker and/or WhatsApp Group
     settings = load_waha_settings(db)
-    if settings.get('waha_enabled') == '1' and settings.get('waha_notify_validated') == '1':
+    send_indiv_val = settings.get('waha_enabled') == '1' and settings.get('waha_notify_validated') == '1'
+    group_id = (settings.get('waha_group_id') or '').strip()
+    send_group_val = settings.get('waha_enabled') == '1' and bool(group_id) and settings.get('waha_group_validated') == '1'
+    if send_indiv_val or send_group_val:
         worker_row = db.execute("SELECT name, phone, language FROM users WHERE id = ?", (task['worker_id'],)).fetchone()
-        if worker_row and worker_row['phone']:
-            proto_row = db.execute("SELECT name, name_fr, name_ar FROM protocols WHERE id = ?", (task['protocol_id'],)).fetchone()
-            node_row = db.execute("SELECT name FROM facility_nodes WHERE id = ?", (task['node_id'],)).fetchone()
+        proto_row = db.execute("SELECT name, name_fr, name_ar FROM protocols WHERE id = ?", (task['protocol_id'],)).fetchone()
+        node_row = db.execute("SELECT name FROM facility_nodes WHERE id = ?", (task['node_id'],)).fetchone()
+        n_name = node_row['name'] if node_row else f"Node #{task['node_id']}"
+        w_name = worker_row['name'] if worker_row else f"User #{task['worker_id']}"
+
+        def _proto_val(lang):
+            if not proto_row:
+                return f"Protocol #{task['protocol_id']}"
+            if lang == 'fr' and proto_row['name_fr']:
+                return proto_row['name_fr']
+            if lang == 'ar' and proto_row['name_ar']:
+                return proto_row['name_ar']
+            return proto_row['name']
+
+        messages = []
+        if send_indiv_val and worker_row and worker_row['phone']:
             lang = worker_row['language'] or 'en'
-            p_name = (proto_row['name_fr'] if lang == 'fr' and proto_row and proto_row['name_fr']
-                      else proto_row['name_ar'] if lang == 'ar' and proto_row and proto_row['name_ar']
-                      else (proto_row['name'] if proto_row else f"Protocol #{task['protocol_id']}"))
-            n_name = node_row['name'] if node_row else f"Node #{task['node_id']}"
             msg = build_task_validated_msg(
-                lang, task_id, p_name, n_name, bool(approved), rejection_reason,
-                worker_name=worker_row['name'],
+                lang, task_id, _proto_val(lang), n_name, bool(approved), rejection_reason,
+                worker_name=w_name,
                 custom_approved_template=settings.get('waha_tpl_validated_approved', ''),
                 custom_rejected_template=settings.get('waha_tpl_validated_rejected', ''),
             )
+            messages.append((worker_row['phone'], msg))
+        if send_group_val:
+            glang = settings.get('waha_group_lang') or 'en'
+            gmsg = build_task_validated_msg(
+                glang, task_id, _proto_val(glang), n_name, bool(approved), rejection_reason,
+                worker_name=w_name,
+                custom_approved_template=settings.get('waha_tpl_validated_approved', ''),
+                custom_rejected_template=settings.get('waha_tpl_validated_rejected', ''),
+            )
+            messages.append((group_id, gmsg))
+        if messages:
             dispatch_whatsapp_messages(
                 settings,
-                [(worker_row['phone'], msg)],
+                messages,
                 on_result=_waha_log_callback(current_user['id'], current_user['username'], current_user['role'], f'TASK_VALIDATED #{task_id}')
             )
 
@@ -1772,6 +1836,12 @@ def _serialize_waha_settings(s: dict) -> dict:
         'waha_notify_submitted': s['waha_notify_submitted'] == '1',
         'waha_notify_validated': s['waha_notify_validated'] == '1',
         'waha_notify_low_stock': s['waha_notify_low_stock'] == '1',
+        'waha_group_id': s.get('waha_group_id', ''),
+        'waha_group_lang': s.get('waha_group_lang', 'en'),
+        'waha_group_assigned': s.get('waha_group_assigned', '0') == '1',
+        'waha_group_submitted': s.get('waha_group_submitted', '0') == '1',
+        'waha_group_validated': s.get('waha_group_validated', '0') == '1',
+        'waha_group_low_stock': s.get('waha_group_low_stock', '0') == '1',
         'waha_tpl_assigned': s.get('waha_tpl_assigned', ''),
         'waha_tpl_submitted': s.get('waha_tpl_submitted', ''),
         'waha_tpl_validated_approved': s.get('waha_tpl_validated_approved', ''),
@@ -1799,6 +1869,12 @@ def waha_settings_api():
         'waha_notify_submitted': bool(data.get('waha_notify_submitted', True)),
         'waha_notify_validated': bool(data.get('waha_notify_validated', True)),
         'waha_notify_low_stock': bool(data.get('waha_notify_low_stock', True)),
+        'waha_group_id': (data.get('waha_group_id') or '').strip(),
+        'waha_group_lang': (data.get('waha_group_lang') or 'en').strip() if (data.get('waha_group_lang') or 'en').strip() in ('en', 'fr', 'ar') else 'en',
+        'waha_group_assigned': bool(data.get('waha_group_assigned', False)),
+        'waha_group_submitted': bool(data.get('waha_group_submitted', False)),
+        'waha_group_validated': bool(data.get('waha_group_validated', False)),
+        'waha_group_low_stock': bool(data.get('waha_group_low_stock', False)),
         'waha_tpl_assigned': data.get('waha_tpl_assigned', ''),
         'waha_tpl_submitted': data.get('waha_tpl_submitted', ''),
         'waha_tpl_validated_approved': data.get('waha_tpl_validated_approved', ''),
@@ -1853,6 +1929,15 @@ def waha_qr_api():
     db = get_db()
     settings = load_waha_settings(db)
     res = get_waha_qr(settings)
+    return jsonify(res), (200 if res.get('ok') else 502)
+
+
+@app.route('/api/settings/waha/groups', methods=['GET'])
+@login_required(['coordinator'])
+def waha_groups_api():
+    db = get_db()
+    settings = load_waha_settings(db)
+    res = list_waha_groups(settings)
     return jsonify(res), (200 if res.get('ok') else 502)
 
 
