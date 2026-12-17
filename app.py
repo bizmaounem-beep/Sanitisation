@@ -616,7 +616,7 @@ def auth_coordinator_forgot():
 
     db = get_db()
     user = db.execute(
-        "SELECT * FROM users WHERE role = 'coordinator' AND is_active = 1 "
+        "SELECT * FROM users WHERE is_active = 1 "
         "AND (LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?))",
         (identifier, identifier)
     ).fetchone()
@@ -656,7 +656,7 @@ def auth_coordinator_forgot():
             (otp_hash, expires_at, user['id'])
         )
         log_audit(
-            user['id'], user['username'], 'coordinator', 'COORDINATOR_RECOVERY_SENT',
+            user['id'], user['username'], user['role'], 'COORDINATOR_RECOVERY_SENT',
             f"6-digit hashed OTP dispatched via {', '.join(sent_channels)}"
         )
         db.commit()
@@ -680,7 +680,7 @@ def auth_coordinator_reset():
 
     db = get_db()
     user = db.execute(
-        "SELECT * FROM users WHERE role = 'coordinator' AND is_active = 1 "
+        "SELECT * FROM users WHERE is_active = 1 "
         "AND (LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?))",
         (identifier, identifier)
     ).fetchone()
@@ -701,7 +701,7 @@ def auth_coordinator_reset():
         attempts = (user['reset_attempts'] or 0) + 1
         if attempts >= 5:
             db.execute("UPDATE users SET reset_code = NULL, reset_code_expires = NULL, reset_attempts = 0 WHERE id = ?", (user['id'],))
-            log_audit(user['id'], user['username'], 'coordinator', 'COORDINATOR_RECOVERY_LOCKED', 'OTP invalidated after 5 failed attempts')
+            log_audit(user['id'], user['username'], user['role'], 'COORDINATOR_RECOVERY_LOCKED', 'OTP invalidated after 5 failed attempts')
             db.commit()
             return jsonify({'message': 'Too many invalid attempts. Recovery code has been invalidated; please request a new one.'}), 400
         db.execute("UPDATE users SET reset_attempts = ? WHERE id = ?", (attempts, user['id']))
@@ -715,7 +715,7 @@ def auth_coordinator_reset():
         (hashed_pwd, user['id'])
     )
     _revoke_user_sessions(db, user['id'])
-    log_audit(user['id'], user['username'], 'coordinator', 'COORDINATOR_SELF_PASSWORD_RESET', 'Coordinator password reset via verified OTP; all sessions revoked')
+    log_audit(user['id'], user['username'], user['role'], 'COORDINATOR_SELF_PASSWORD_RESET', 'Password reset via verified Gmail/WhatsApp OTP; all sessions revoked')
     db.commit()
     return jsonify({'message': 'Password reset successfully! All previous sessions were signed out.'})
 

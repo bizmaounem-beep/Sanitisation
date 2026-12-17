@@ -1430,9 +1430,15 @@ const App = {
                             <label data-i18n="username">Username</label>
                             <input type="text" id="user-username" class="form-control" required>
                         </div>
-                        <div class="form-group">
-                            <label data-i18n="phone_label">WhatsApp Phone</label>
-                            <input type="tel" id="user-phone" class="form-control" dir="ltr" placeholder="+212600000000">
+                        <div class="grid-2" style="gap:12px;">
+                            <div class="form-group">
+                                <label data-i18n="phone_label">WhatsApp Phone</label>
+                                <input type="tel" id="user-phone" class="form-control" dir="ltr" placeholder="+212600000000" required>
+                            </div>
+                            <div class="form-group">
+                                <label data-i18n="email_label">Recovery Email (Gmail)</label>
+                                <input type="email" id="user-email" class="form-control" dir="ltr" placeholder="name@gmail.com" required>
+                            </div>
                         </div>
                         <div class="form-group">
                             <label data-i18n="password">Password</label>
@@ -1490,9 +1496,15 @@ const App = {
                             <label data-i18n="username">Username</label>
                             <input type="text" id="edit-user-username" class="form-control" required>
                         </div>
-                        <div class="form-group">
-                            <label data-i18n="phone_label">WhatsApp Phone</label>
-                            <input type="tel" id="edit-user-phone" class="form-control" dir="ltr" placeholder="+212600000000">
+                        <div class="grid-2" style="gap:12px;">
+                            <div class="form-group">
+                                <label data-i18n="phone_label">WhatsApp Phone</label>
+                                <input type="tel" id="edit-user-phone" class="form-control" dir="ltr" placeholder="+212600000000" required>
+                            </div>
+                            <div class="form-group">
+                                <label data-i18n="email_label">Recovery Email (Gmail)</label>
+                                <input type="email" id="edit-user-email" class="form-control" dir="ltr" placeholder="name@gmail.com" required>
+                            </div>
                         </div>
                         <div class="form-group">
                             <label data-i18n="password">New Password (leave blank to keep current)</label>
@@ -1536,7 +1548,11 @@ const App = {
                             ${this.renderAvatar(u, 'avatar-sm')}
                             <div style="display:flex; flex-direction:column;">
                                 <div style="font-weight:500;"><bdi>${this.escapeHTML(u.name)}</bdi></div>
-                                <div style="font-size:12px; color:var(--text-secondary);"><bdi dir="ltr">@${this.escapeHTML(u.username)}</bdi>${u.phone ? ` · <span class="mono-num"><bdi dir="ltr">${this.escapeHTML(u.phone)}</bdi></span>` : ''}</div>
+                                <div style="font-size:12px; color:var(--text-secondary);">
+                                    <bdi dir="ltr">@${this.escapeHTML(u.username)}</bdi>
+                                    ${u.phone ? ` · <span class="mono-num"><bdi dir="ltr">${this.escapeHTML(u.phone)}</bdi></span>` : ` · <span style="color:var(--warning);">No phone</span>`}
+                                    ${u.email ? ` · <bdi dir="ltr">${this.escapeHTML(u.email)}</bdi>` : ` · <span style="color:var(--warning);">No Gmail</span>`}
+                                </div>
                             </div>
                         </div>
                     </td>
@@ -1744,11 +1760,12 @@ const App = {
         const name = document.getElementById('user-name').value;
         const username = document.getElementById('user-username').value;
         const phone = document.getElementById('user-phone').value.trim();
+        const email = document.getElementById('user-email').value.trim();
         const password = document.getElementById('user-password').value;
         const role = document.getElementById('user-role').value;
 
         try {
-            await API.createUser({ name, username, phone, password, role });
+            await API.createUser({ name, username, phone, email, password, role });
             this.showToast("User account created successfully");
             this.renderUsersView();
         } catch (err) {
@@ -1764,6 +1781,8 @@ const App = {
         document.getElementById('edit-user-name').value = user.name;
         document.getElementById('edit-user-username').value = user.username;
         document.getElementById('edit-user-phone').value = user.phone || '';
+        const editEmailEl = document.getElementById('edit-user-email');
+        if (editEmailEl) editEmailEl.value = user.email || '';
         document.getElementById('edit-user-password').value = '';
         document.getElementById('edit-user-role').value = user.role;
 
@@ -1780,6 +1799,7 @@ const App = {
         const name = document.getElementById('edit-user-name').value;
         const username = document.getElementById('edit-user-username').value.trim();
         const phone = document.getElementById('edit-user-phone').value.trim();
+        const email = document.getElementById('edit-user-email')?.value.trim() || '';
         const password = document.getElementById('edit-user-password').value;
         const role = document.getElementById('edit-user-role').value;
         const profile_image = document.getElementById('edit-user-photo-data').value;
@@ -1789,7 +1809,7 @@ const App = {
             return;
         }
 
-        const payload = { name, username, phone, role };
+        const payload = { name, username, phone, email, role };
         if (password) {
             payload.password = password;
         }
