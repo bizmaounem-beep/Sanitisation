@@ -42,6 +42,13 @@ from utils.waha_service import (
     build_task_validated_msg,
     build_low_stock_msg,
 )
+from utils.email_service import (
+    load_email_settings,
+    save_email_settings,
+    send_email_tls,
+    build_recovery_otp_email,
+    build_recovery_otp_whatsapp,
+)
 
 # --- Configure structured logging (must happen before Flask app init) ---
 configure_logging()
@@ -129,10 +136,12 @@ def init_db():
             migrations = {
                 'users': [
                     ('phone', 'TEXT'),
+                    ('email', 'TEXT'),
                     ('profile_image', 'TEXT'),
                     ('reset_code', 'TEXT'),
                     ('reset_code_expires', 'DATETIME'),
                     ('reset_requested', 'INTEGER DEFAULT 0'),
+                    ('reset_attempts', 'INTEGER DEFAULT 0'),
                     ('failed_attempts', 'INTEGER DEFAULT 0'),
                     ('locked_until', 'TEXT'),
                 ],
@@ -403,6 +412,7 @@ def auth_login():
             'role': user['role'],
             'language': user['language'],
             'phone': user['phone'],
+            'email': user['email'],
             'profile_image': user['profile_image']
         }
         sess = make_session(user_data)
@@ -566,11 +576,148 @@ def auth_reset_password():
             return jsonify({'message': 'Reset code has expired.'}), 400
             
     hashed_pwd = generate_password_hash(new_password)
-    db.execute("UPDATE users SET password = ?, reset_code = NULL, reset_code_expires = NULL WHERE id = ?", 
+    db.execute("UPDATE users SET password = ?, reset_code = NULL, reset_code_expires = NULL, reset_attempts = 0 WHERE id = ?", 
                (hashed_pwd, user['id']))
+    _revoke_user_sessions(db, user['id'])
     log_audit(user['id'], user['username'], user['role'], 'RESET_PASSWORD', 'Password reset via coordinator reset code')
     db.commit()
     return jsonify({'message': 'Password reset successfully!'})
+
+
+def _revoke_user_sessions(db, user_id):
+    """Immediately revoke all in-memory and persisted sessions for a given user."""
+    tokens_to_remove = [t for t, s in list(ACTIVE_SESSIONS.items()) if s['user']['id'] == user_id]
+    for t in tokens_to_remove:
+        ACTIVE_SESSIONS.pop(t, None)
+    rows = db.execute("SELECT token, user_json FROM sessions").fetchall()
+    for r in rows:
+        try:
+            if json.loads(r['user_json']).get('id') == user_id:
+                db.execute("DELETE FROM sessions WHERE token = ?", (r['token'],))
+        except Exception:
+            pass
+
+
+@app.route('/api/auth/coordinator_forgot', methods=['POST'])
+@limiter.limit('3 per 15 minutes')
+def auth_coordinator_forgot():
+    """Send a cryptographically secure, hashed 6-digit OTP (10-min expiry) to a Coordinator's Gmail and/or WhatsApp."""
+    import secrets
+    data = request.json or {}
+    identifier = (data.get('identifier') or data.get('username') or '').strip()
+    channel = (data.get('channel') or 'both').strip().lower()
+    if channel not in ('both', 'email', 'whatsapp'):
+        channel = 'both'
+
+    # Generic response prevents username/email enumeration
+    generic_msg = 'If a matching coordinator account with recovery configured exists, a 6-digit verification code has been sent.'
+    if not identifier:
+        return jsonify({'message': 'Username or Gmail address is required'}), 400
+
+    db = get_db()
+    user = db.execute(
+        "SELECT * FROM users WHERE role = 'coordinator' AND is_active = 1 "
+        "AND (LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?))",
+        (identifier, identifier)
+    ).fetchone()
+
+    if not user:
+        return jsonify({'message': generic_msg}), 200
+
+    otp = f"{secrets.randbelow(900000) + 100000}"
+    otp_hash = generate_password_hash(otp)
+    expires_at = (datetime.datetime.now() + datetime.timedelta(minutes=10)).strftime('%Y-%m-%d %H:%M:%S')
+    lang = user['language'] or 'en'
+
+    sent_channels = []
+    if channel in ('both', 'email') and user['email']:
+        email_cfg = load_email_settings(db)
+        if email_cfg.get('smtp_enabled') == '1' and email_cfg.get('smtp_email') and email_cfg.get('smtp_password'):
+            subj, body = build_recovery_otp_email(lang, user['username'], otp, expires_minutes=10)
+            ok, detail = send_email_tls(email_cfg, user['email'], subj, body)
+            if ok:
+                sent_channels.append('email')
+            else:
+                logger.warning('Coordinator recovery email failed for %s: %s', user['username'], detail)
+
+    if channel in ('both', 'whatsapp') and user['phone']:
+        waha_cfg = load_waha_settings(db)
+        if waha_cfg.get('waha_enabled') == '1':
+            wa_msg = build_recovery_otp_whatsapp(lang, user['username'], otp, expires_minutes=10)
+            ok, detail = send_whatsapp_text(waha_cfg, user['phone'], wa_msg)
+            if ok:
+                sent_channels.append('whatsapp')
+            else:
+                logger.warning('Coordinator recovery WhatsApp failed for %s: %s', user['username'], detail)
+
+    if sent_channels:
+        db.execute(
+            "UPDATE users SET reset_code = ?, reset_code_expires = ?, reset_attempts = 0 WHERE id = ?",
+            (otp_hash, expires_at, user['id'])
+        )
+        log_audit(
+            user['id'], user['username'], 'coordinator', 'COORDINATOR_RECOVERY_SENT',
+            f"6-digit hashed OTP dispatched via {', '.join(sent_channels)}"
+        )
+        db.commit()
+
+    return jsonify({'message': generic_msg}), 200
+
+
+@app.route('/api/auth/coordinator_reset', methods=['POST'])
+@limiter.limit('5 per 15 minutes')
+def auth_coordinator_reset():
+    """Verify hashed 6-digit OTP (max 5 attempts, 10-min expiry), set strong password, and revoke all sessions."""
+    data = request.json or {}
+    identifier = (data.get('identifier') or data.get('username') or '').strip()
+    reset_code = (data.get('reset_code') or '').strip()
+    new_password = data.get('new_password') or ''
+
+    if not identifier or not reset_code or not new_password:
+        return jsonify({'message': 'Username/email, 6-digit code, and new password are required'}), 400
+    if len(new_password) < 8:
+        return jsonify({'message': 'New password must be at least 8 characters long'}), 400
+
+    db = get_db()
+    user = db.execute(
+        "SELECT * FROM users WHERE role = 'coordinator' AND is_active = 1 "
+        "AND (LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?))",
+        (identifier, identifier)
+    ).fetchone()
+
+    if not user or not user['reset_code']:
+        return jsonify({'message': 'Invalid or expired recovery code.'}), 400
+
+    if user['reset_code_expires']:
+        expires_dt = datetime.datetime.strptime(user['reset_code_expires'], '%Y-%m-%d %H:%M:%S')
+        if datetime.datetime.now() > expires_dt:
+            db.execute("UPDATE users SET reset_code = NULL, reset_code_expires = NULL, reset_attempts = 0 WHERE id = ?", (user['id'],))
+            db.commit()
+            return jsonify({'message': 'Recovery code has expired. Please request a new one.'}), 400
+
+    stored = user['reset_code']
+    is_valid = check_password_hash(stored, reset_code) if (stored.startswith('pbkdf2:') or stored.startswith('scrypt:')) else False
+    if not is_valid:
+        attempts = (user['reset_attempts'] or 0) + 1
+        if attempts >= 5:
+            db.execute("UPDATE users SET reset_code = NULL, reset_code_expires = NULL, reset_attempts = 0 WHERE id = ?", (user['id'],))
+            log_audit(user['id'], user['username'], 'coordinator', 'COORDINATOR_RECOVERY_LOCKED', 'OTP invalidated after 5 failed attempts')
+            db.commit()
+            return jsonify({'message': 'Too many invalid attempts. Recovery code has been invalidated; please request a new one.'}), 400
+        db.execute("UPDATE users SET reset_attempts = ? WHERE id = ?", (attempts, user['id']))
+        db.commit()
+        return jsonify({'message': f'Invalid recovery code. {5 - attempts} attempt(s) remaining.'}), 400
+
+    hashed_pwd = generate_password_hash(new_password)
+    db.execute(
+        "UPDATE users SET password = ?, reset_code = NULL, reset_code_expires = NULL, "
+        "reset_attempts = 0, failed_attempts = 0, locked_until = NULL WHERE id = ?",
+        (hashed_pwd, user['id'])
+    )
+    _revoke_user_sessions(db, user['id'])
+    log_audit(user['id'], user['username'], 'coordinator', 'COORDINATOR_SELF_PASSWORD_RESET', 'Coordinator password reset via verified OTP; all sessions revoked')
+    db.commit()
+    return jsonify({'message': 'Password reset successfully! All previous sessions were signed out.'})
 
 
 # --- User Management API (Coordinator for writes; Supervisor can read active directory for task assignment) ---
@@ -581,7 +728,7 @@ def users_list_create():
     current_user = get_current_user()
     
     if request.method == 'GET':
-        rows = db.execute("SELECT id, username, name, role, phone, is_approved, is_active, profile_image, reset_requested, created_at FROM users").fetchall()
+        rows = db.execute("SELECT id, username, name, role, phone, email, is_approved, is_active, profile_image, reset_requested, created_at FROM users").fetchall()
         return jsonify([dict(r) for r in rows])
         
     # POST (Coordinator only)
@@ -593,6 +740,7 @@ def users_list_create():
     name = data.get('name')
     role = data.get('role')
     phone = (data.get('phone') or '').strip() or None
+    email = (data.get('email') or '').strip() or None
     
     if not username or not password or not name or not role:
         return jsonify({'message': 'Missing required user fields'}), 400
@@ -603,8 +751,8 @@ def users_list_create():
         
     hashed_pwd = generate_password_hash(password)
     db.execute(
-        "INSERT INTO users (username, password, name, role, phone, is_approved) VALUES (?, ?, ?, ?, ?, 1)",
-        (username, hashed_pwd, name, role, phone)
+        "INSERT INTO users (username, password, name, role, phone, email, is_approved) VALUES (?, ?, ?, ?, ?, ?, 1)",
+        (username, hashed_pwd, name, role, phone, email)
     )
     log_audit(current_user['id'], current_user['username'], current_user['role'], 'CREATE_USER', f"Created user {username} ({role})")
     db.commit()
@@ -628,6 +776,7 @@ def users_update_delete(user_id):
         is_active = data.get('is_active', user['is_active'])
         password = data.get('password')
         phone = (data.get('phone').strip() or None) if 'phone' in data and data.get('phone') is not None else user['phone']
+        email = (data.get('email').strip() or None) if 'email' in data and data.get('email') is not None else user['email']
         profile_image_b64 = data.get('profile_image')
         
         updated_username = username.strip() if username else user['username']
@@ -646,11 +795,11 @@ def users_update_delete(user_id):
             
         if password:
             hashed_pwd = generate_password_hash(password)
-            db.execute("UPDATE users SET username=?, name=?, role=?, phone=?, is_active=?, password=?, profile_image=? WHERE id=?", 
-                       (updated_username, name, role, phone, is_active, hashed_pwd, profile_image_fn, user_id))
+            db.execute("UPDATE users SET username=?, name=?, role=?, phone=?, email=?, is_active=?, password=?, profile_image=? WHERE id=?", 
+                       (updated_username, name, role, phone, email, is_active, hashed_pwd, profile_image_fn, user_id))
         else:
-            db.execute("UPDATE users SET username=?, name=?, role=?, phone=?, is_active=?, profile_image=? WHERE id=?", 
-                       (updated_username, name, role, phone, is_active, profile_image_fn, user_id))
+            db.execute("UPDATE users SET username=?, name=?, role=?, phone=?, email=?, is_active=?, profile_image=? WHERE id=?", 
+                       (updated_username, name, role, phone, email, is_active, profile_image_fn, user_id))
         db.commit()
         
         # Update active sessions if any exist for the modified user
@@ -663,6 +812,7 @@ def users_update_delete(user_id):
                 'role': fresh_user['role'],
                 'language': fresh_user['language'],
                 'phone': fresh_user['phone'],
+                'email': fresh_user['email'],
                 'profile_image': fresh_user['profile_image']
             }
             for token, session in ACTIVE_SESSIONS.items():
@@ -749,6 +899,7 @@ def update_profile():
     updated_name = name if name else db_user['name']
     updated_username = username.strip() if username else db_user['username']
     updated_phone = (data.get('phone').strip() or None) if 'phone' in data and data.get('phone') is not None else db_user['phone']
+    updated_email = (data.get('email').strip() or None) if 'email' in data and data.get('email') is not None else db_user['email']
     updated_profile_image = db_user['profile_image']
     
     if not updated_username:
@@ -765,11 +916,11 @@ def update_profile():
         
     if password:
         hashed_pwd = generate_password_hash(password)
-        db.execute("UPDATE users SET username = ?, name = ?, phone = ?, password = ?, profile_image = ? WHERE id = ?",
-                   (updated_username, updated_name, updated_phone, hashed_pwd, updated_profile_image, user['id']))
+        db.execute("UPDATE users SET username = ?, name = ?, phone = ?, email = ?, password = ?, profile_image = ? WHERE id = ?",
+                   (updated_username, updated_name, updated_phone, updated_email, hashed_pwd, updated_profile_image, user['id']))
     else:
-        db.execute("UPDATE users SET username = ?, name = ?, phone = ?, profile_image = ? WHERE id = ?",
-                   (updated_username, updated_name, updated_phone, updated_profile_image, user['id']))
+        db.execute("UPDATE users SET username = ?, name = ?, phone = ?, email = ?, profile_image = ? WHERE id = ?",
+                   (updated_username, updated_name, updated_phone, updated_email, updated_profile_image, user['id']))
                    
     db.commit()
     
@@ -781,6 +932,7 @@ def update_profile():
         'role': user['role'],
         'language': user['language'],
         'phone': updated_phone,
+        'email': updated_email,
         'profile_image': updated_profile_image
     }
     
@@ -1959,6 +2111,68 @@ def waha_test_message_api():
     db.commit()
     if ok:
         return jsonify({'success': True, 'message': 'Test WhatsApp message sent'})
+    return jsonify({'success': False, 'message': detail}), 502
+
+
+@app.route('/api/settings/email', methods=['GET', 'PUT'])
+@login_required(['coordinator'])
+def email_settings_api():
+    db = get_db()
+    current_user = get_current_user()
+
+    def _serialize(s):
+        return {
+            'smtp_enabled': s.get('smtp_enabled') == '1',
+            'smtp_host': s.get('smtp_host', 'smtp.gmail.com'),
+            'smtp_port': s.get('smtp_port', '465'),
+            'smtp_email': s.get('smtp_email', ''),
+            'has_smtp_password': bool(s.get('smtp_password')),
+        }
+
+    if request.method == 'GET':
+        return jsonify(_serialize(load_email_settings(db)))
+
+    data = request.json or {}
+    updates = {
+        'smtp_enabled': bool(data.get('smtp_enabled', False)),
+        'smtp_host': (data.get('smtp_host') or 'smtp.gmail.com').strip(),
+        'smtp_port': str(data.get('smtp_port') or '465').strip(),
+        'smtp_email': (data.get('smtp_email') or '').strip(),
+    }
+    if data.get('clear_smtp_password'):
+        updates['smtp_password'] = ''
+    elif data.get('smtp_password'):
+        # Strip spaces Google displays in 16-char App Passwords (e.g. "abcd efgh ijkl mnop")
+        updates['smtp_password'] = ''.join(str(data['smtp_password']).split())
+
+    saved = save_email_settings(db, updates)
+    log_audit(current_user['id'], current_user['username'], current_user['role'], 'UPDATE_EMAIL_SETTINGS', f"Updated Gmail recovery settings (enabled={saved['smtp_enabled'] == '1'})")
+    db.commit()
+    res = _serialize(saved)
+    res['message'] = 'Gmail recovery settings saved successfully'
+    return jsonify(res)
+
+
+@app.route('/api/settings/email/test', methods=['POST'])
+@login_required(['coordinator'])
+def email_test_api():
+    db = get_db()
+    current_user = get_current_user()
+    data = request.json or {}
+    to_email = (data.get('email') or current_user.get('email') or '').strip()
+    if not to_email:
+        return jsonify({'message': 'Enter a Gmail address first'}), 400
+    settings = load_email_settings(db)
+    ok, detail = send_email_tls(
+        settings,
+        to_email,
+        'Test Email — Sanitation Operations Password Recovery',
+        'Your Gmail SMTP recovery configuration is working correctly over TLS.',
+    )
+    log_audit(current_user['id'], current_user['username'], current_user['role'], 'TEST_EMAIL', f"Test recovery email to {to_email}: {'OK' if ok else detail}")
+    db.commit()
+    if ok:
+        return jsonify({'success': True, 'message': f'Test email sent to {to_email}'})
     return jsonify({'success': False, 'message': detail}), 502
 
 

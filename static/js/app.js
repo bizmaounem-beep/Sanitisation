@@ -89,14 +89,76 @@ const App = {
         document.getElementById('profile-name').value = user.name;
         document.getElementById('profile-username').value = user.username;
         document.getElementById('profile-phone').value = user.phone || '';
+        const emailEl = document.getElementById('profile-email');
+        if (emailEl) emailEl.value = user.email || '';
         document.getElementById('profile-password').value = '';
         document.getElementById('profile-confirm-password').value = '';
         document.getElementById('profile-photo-data').value = '';
 
         document.getElementById('profile-avatar-container').innerHTML = this.renderAvatar(user, 'avatar-lg');
 
+        const smtpSection = document.getElementById('coordinator-smtp-section');
+        if (smtpSection) {
+            if (user.role === 'coordinator') {
+                smtpSection.style.display = 'block';
+                this.loadEmailSettingsIntoUI();
+            } else {
+                smtpSection.style.display = 'none';
+            }
+        }
+
         document.getElementById('profile-modal').style.display = 'flex';
         i18n.translateDOM();
+    },
+
+    async loadEmailSettingsIntoUI() {
+        try {
+            const s = await API.getEmailSettings();
+            if (!s) return;
+            const en = document.getElementById('smtp-enabled');
+            const em = document.getElementById('smtp-email');
+            const pw = document.getElementById('smtp-password');
+            if (en) en.checked = Boolean(s.smtp_enabled);
+            if (em) em.value = s.smtp_email || this.state.currentUser?.email || '';
+            if (pw) {
+                pw.value = '';
+                pw.placeholder = s.has_smtp_password ? '•••••••• (saved)' : 'xxxx xxxx xxxx xxxx';
+            }
+        } catch (err) {
+            console.error('Failed to load Gmail recovery settings:', err);
+        }
+    },
+
+    async handleSaveEmailSettings(e) {
+        e.preventDefault();
+        const payload = {
+            smtp_enabled: Boolean(document.getElementById('smtp-enabled')?.checked),
+            smtp_email: (document.getElementById('smtp-email')?.value || '').trim(),
+        };
+        const pwd = (document.getElementById('smtp-password')?.value || '').trim();
+        if (pwd) payload.smtp_password = pwd;
+
+        try {
+            await API.updateEmailSettings(payload);
+            this.showToast('Gmail recovery settings saved', 'success');
+            await this.loadEmailSettingsIntoUI();
+        } catch (err) {
+            this.showToast(err.message, 'error');
+        }
+    },
+
+    async handleSendTestEmail() {
+        const email = (document.getElementById('profile-email')?.value || document.getElementById('smtp-email')?.value || '').trim();
+        if (!email) {
+            this.showToast('Enter a Gmail address first', 'warning');
+            return;
+        }
+        try {
+            const res = await API.sendTestEmail(email);
+            this.showToast(res.message || 'Test email sent', 'success');
+        } catch (err) {
+            this.showToast(err.message, 'error');
+        }
     },
 
     async handleUpdateProfile(e) {
@@ -104,6 +166,7 @@ const App = {
         const name = document.getElementById('profile-name').value;
         const username = document.getElementById('profile-username').value.trim();
         const phone = document.getElementById('profile-phone').value.trim();
+        const email = document.getElementById('profile-email')?.value.trim() || '';
         const password = document.getElementById('profile-password').value;
         const confirmPassword = document.getElementById('profile-confirm-password').value;
         const profile_image = document.getElementById('profile-photo-data').value;
@@ -118,7 +181,7 @@ const App = {
             return;
         }
 
-        const payload = { name, username, phone };
+        const payload = { name, username, phone, email };
         if (password) payload.password = password;
         if (profile_image) payload.profile_image = profile_image;
 
@@ -345,6 +408,46 @@ const App = {
                         <h3 data-i18n="recovery_title">Account Recovery</h3>
                         <button class="modal-close" onclick="document.getElementById('recovery-modal').style.display='none'">&times;</button>
                     </div>
+
+                    <!-- Mode switcher: Staff vs Coordinator Self-Recovery -->
+                    <div style="display:flex; gap:8px; margin-bottom:16px;">
+                        <button type="button" id="rec-tab-staff" class="btn btn-primary btn-sm" style="flex:1;" onclick="App.toggleRecoveryStep('request')" data-i18n="staff_recovery_tab">Staff (Reset Code)</button>
+                        <button type="button" id="rec-tab-coord" class="btn btn-secondary btn-sm" style="flex:1;" onclick="App.toggleRecoveryStep('coordinator')" data-i18n="coord_recovery_tab">Coordinator (Gmail / WhatsApp)</button>
+                    </div>
+
+                    <!-- Coordinator Self-Recovery (Gmail / WhatsApp 6-digit OTP) -->
+                    <div id="recovery-step-coordinator" style="display: none;">
+                        <form onsubmit="App.handleCoordinatorSendOtp(event)" style="margin-bottom:16px; padding-bottom:16px; border-bottom:1px solid var(--border-color);">
+                            <div class="form-group">
+                                <label data-i18n="coord_recovery_id_label">Coordinator Username or Gmail</label>
+                                <input type="text" id="coord-rec-identifier" class="form-control" dir="ltr" required placeholder="Admin or name@gmail.com">
+                            </div>
+                            <div class="form-group">
+                                <label data-i18n="coord_recovery_channel_label">Send 6-Digit Code Via</label>
+                                <select id="coord-rec-channel" class="form-control">
+                                    <option value="both" data-i18n="coord_recovery_both">Gmail &amp; WhatsApp</option>
+                                    <option value="email" data-i18n="coord_recovery_email">Gmail only</option>
+                                    <option value="whatsapp" data-i18n="coord_recovery_whatsapp">WhatsApp only</option>
+                                </select>
+                            </div>
+                            <button type="submit" class="btn btn-primary" style="width:100%;" data-i18n="btn_send_otp">Send 6-Digit Code</button>
+                        </form>
+                        <form onsubmit="App.handleCoordinatorResetPassword(event)">
+                            <div class="form-group">
+                                <label data-i18n="otp_code_label">6-Digit Verification Code</label>
+                                <input type="text" id="coord-rec-otp" class="form-control mono-num" dir="ltr" inputmode="numeric" maxlength="6" required placeholder="000000">
+                            </div>
+                            <div class="form-group">
+                                <label data-i18n="new_password">New Password (min 8 chars)</label>
+                                <input type="password" id="coord-rec-new-pwd" class="form-control" minlength="8" required>
+                            </div>
+                            <div class="form-group">
+                                <label data-i18n="confirm_new_password">Confirm New Password</label>
+                                <input type="password" id="coord-rec-confirm-pwd" class="form-control" minlength="8" required>
+                            </div>
+                            <button type="submit" class="btn btn-primary" style="width:100%;" data-i18n="btn_reset_password">Reset Password</button>
+                        </form>
+                    </div>
                     
                     <!-- Step 1: Submit Reset Request -->
                     <div id="recovery-step-request">
@@ -425,6 +528,47 @@ const App = {
         }
     },
 
+    async handleCoordinatorSendOtp(e) {
+        e.preventDefault();
+        const identifier = (document.getElementById('coord-rec-identifier')?.value || '').trim();
+        const channel = document.getElementById('coord-rec-channel')?.value || 'both';
+        if (!identifier) return;
+        try {
+            const res = await API.coordinatorForgotPassword(identifier, channel);
+            this.showToast(res.message || 'Verification code sent', 'success');
+        } catch (err) {
+            this.showToast(err.message, 'error');
+        }
+    },
+
+    async handleCoordinatorResetPassword(e) {
+        e.preventDefault();
+        const identifier = (document.getElementById('coord-rec-identifier')?.value || '').trim();
+        const otp = (document.getElementById('coord-rec-otp')?.value || '').trim();
+        const pwd = document.getElementById('coord-rec-new-pwd')?.value || '';
+        const confirmPwd = document.getElementById('coord-rec-confirm-pwd')?.value || '';
+
+        if (!identifier) {
+            this.showToast('Enter your Coordinator username or Gmail above first', 'warning');
+            return;
+        }
+        if (pwd.length < 8) {
+            this.showToast('New password must be at least 8 characters long', 'error');
+            return;
+        }
+        if (pwd !== confirmPwd) {
+            this.showToast(i18n.t('password_confirm_error'), 'error');
+            return;
+        }
+        try {
+            const res = await API.coordinatorResetPassword(identifier, otp, pwd);
+            this.showToast(res.message || 'Password reset successfully!', 'success');
+            document.getElementById('recovery-modal').style.display = 'none';
+        } catch (err) {
+            this.showToast(err.message, 'error');
+        }
+    },
+
 
 
     showRecoveryModal() {
@@ -443,12 +587,31 @@ const App = {
     },
 
     toggleRecoveryStep(step) {
+        const req = document.getElementById('recovery-step-request');
+        const ver = document.getElementById('recovery-step-verify');
+        const pwd = document.getElementById('recovery-step-password');
+        const coord = document.getElementById('recovery-step-coordinator');
+        const tabStaff = document.getElementById('rec-tab-staff');
+        const tabCoord = document.getElementById('rec-tab-coord');
+
+        if (req) req.style.display = 'none';
+        if (ver) ver.style.display = 'none';
+        if (pwd) pwd.style.display = 'none';
+        if (coord) coord.style.display = 'none';
+
+        if (step === 'coordinator') {
+            if (coord) coord.style.display = 'block';
+            if (tabStaff) tabStaff.className = 'btn btn-secondary btn-sm';
+            if (tabCoord) tabCoord.className = 'btn btn-primary btn-sm';
+            return;
+        }
+        if (tabStaff) tabStaff.className = 'btn btn-primary btn-sm';
+        if (tabCoord) tabCoord.className = 'btn btn-secondary btn-sm';
+
         if (step === 'request') {
-            document.getElementById('recovery-step-request').style.display = 'block';
-            document.getElementById('recovery-step-verify').style.display = 'none';
+            if (req) req.style.display = 'block';
         } else if (step === 'verify') {
-            document.getElementById('recovery-step-request').style.display = 'none';
-            document.getElementById('recovery-step-verify').style.display = 'block';
+            if (ver) ver.style.display = 'block';
 
             // Auto-populate verification username/name from request if they filled it out
             const reqUser = document.getElementById('recover-req-username').value;
@@ -643,7 +806,7 @@ const App = {
             
             <!-- My Profile Modal -->
             <div class="modal-backdrop" id="profile-modal">
-                <div class="glass-panel modal-content">
+                <div class="glass-panel modal-content" style="max-height:90vh; overflow-y:auto;">
                     <div class="modal-header">
                         <h3 data-i18n="menu_profile">My Profile</h3>
                         <button class="modal-close" onclick="document.getElementById('profile-modal').style.display='none'">&times;</button>
@@ -670,6 +833,10 @@ const App = {
                             <input type="tel" id="profile-phone" class="form-control" dir="ltr" placeholder="+212600000000">
                         </div>
                         <div class="form-group">
+                            <label data-i18n="email_label">Recovery Email (Gmail)</label>
+                            <input type="email" id="profile-email" class="form-control" dir="ltr" placeholder="name@gmail.com">
+                        </div>
+                        <div class="form-group">
                             <label data-i18n="password">New Password (leave blank to keep current)</label>
                             <input type="password" id="profile-password" class="form-control" placeholder="new password">
                         </div>
@@ -679,6 +846,32 @@ const App = {
                         </div>
                         <button type="submit" class="btn btn-primary" style="width:100%;" data-i18n="btn_save">Save Changes</button>
                     </form>
+
+                    <!-- Coordinator Gmail SMTP Recovery Setup -->
+                    <div id="coordinator-smtp-section" style="display:none; margin-top:24px; padding-top:20px; border-top:1px solid var(--border-color);">
+                        <h4 data-i18n="smtp_title" style="margin-bottom:4px;">Coordinator Gmail Recovery (SMTP)</h4>
+                        <p data-i18n="smtp_desc" style="color:var(--text-secondary); font-size:12px; margin-bottom:14px;">Configure a Gmail App Password (Google Account → Security → App Passwords) so the Coordinator can receive a 6-digit recovery code by email.</p>
+                        <form onsubmit="App.handleSaveEmailSettings(event)">
+                            <div class="form-group">
+                                <label class="step-checklist-item" style="margin:0;">
+                                    <input type="checkbox" id="smtp-enabled" class="step-checklist-checkbox">
+                                    <span data-i18n="smtp_enable" style="color:var(--text-primary);">Enable Gmail recovery codes</span>
+                                </label>
+                            </div>
+                            <div class="form-group">
+                                <label data-i18n="smtp_email_label">Gmail Address</label>
+                                <input type="email" id="smtp-email" class="form-control" dir="ltr" placeholder="name@gmail.com">
+                            </div>
+                            <div class="form-group">
+                                <label data-i18n="smtp_password_label">Gmail App Password (16 chars)</label>
+                                <input type="password" id="smtp-password" class="form-control" dir="ltr" placeholder="xxxx xxxx xxxx xxxx">
+                            </div>
+                            <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                                <button type="submit" class="btn btn-primary btn-sm" data-i18n="smtp_btn_save">Save Gmail Settings</button>
+                                <button type="button" class="btn btn-secondary btn-sm" onclick="App.handleSendTestEmail()" data-i18n="smtp_btn_test">Send Test Email</button>
+                            </div>
+                        </form>
+                    </div>
                 </div>
             </div>
 

@@ -385,6 +385,39 @@ const API = {
         return this.request('/api/settings/waha/groups');
     },
 
+    // --- Coordinator Gmail Recovery & Self-Reset ---
+    async getEmailSettings() {
+        return this.request('/api/settings/email');
+    },
+
+    async updateEmailSettings(payload) {
+        return this.request('/api/settings/email', {
+            method: 'PUT',
+            body: JSON.stringify(payload)
+        });
+    },
+
+    async sendTestEmail(email) {
+        return this.request('/api/settings/email/test', {
+            method: 'POST',
+            body: JSON.stringify({ email })
+        });
+    },
+
+    async coordinatorForgotPassword(identifier, channel = 'both') {
+        return this.request('/api/auth/coordinator_forgot', {
+            method: 'POST',
+            body: JSON.stringify({ identifier, channel })
+        });
+    },
+
+    async coordinatorResetPassword(identifier, reset_code, new_password) {
+        return this.request('/api/auth/coordinator_reset', {
+            method: 'POST',
+            body: JSON.stringify({ identifier, reset_code, new_password })
+        });
+    },
+
     async updateProfile(profileData) {
         const data = await this.request('/api/users/profile', {
             method: 'PUT',
@@ -396,6 +429,7 @@ const API = {
                 user.name = data.user.name;
                 user.username = data.user.username;
                 user.phone = data.user.phone;
+                user.email = data.user.email;
                 user.profile_image = data.user.profile_image;
                 localStorage.setItem('sms_user', JSON.stringify(user));
             }

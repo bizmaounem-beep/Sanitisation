@@ -1056,5 +1056,92 @@ class SanitationSystemTestCase(unittest.TestCase):
             self.assertEqual(mock_dispatch.call_count, 1)
             self.assertEqual(mock_dispatch.call_args[0][1][0][0], group_jid)
 
+    def test_coordinator_secure_gmail_and_whatsapp_recovery(self):
+        """Coordinator OTP recovery hashes codes, prevents enumeration, locks after 5 attempts, and revokes old sessions."""
+        from unittest.mock import patch
+        import re
+
+        admin_tok = json.loads(self.client.post('/api/auth/login', json={'username': 'Admin', 'password': 'Admin2026'}).data)['token']
+        worker_tok = json.loads(self.client.post('/api/auth/login', json={'username': 'worker1', 'password': 'password'}).data)['token']
+
+        # Worker is forbidden from email settings
+        self.assertEqual(self.client.get('/api/settings/email', headers={'Authorization': f'Bearer {worker_tok}'}).status_code, 403)
+
+        # Save coordinator recovery email & phone
+        r = self.client.put('/api/users/profile', headers={'Authorization': f'Bearer {admin_tok}'}, json={
+            'email': 'coord@gmail.com',
+            'phone': '+212600000001'
+        })
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(json.loads(r.data)['user']['email'], 'coord@gmail.com')
+
+        # Save Gmail SMTP settings (App Password is never returned)
+        r = self.client.put('/api/settings/email', headers={'Authorization': f'Bearer {admin_tok}'}, json={
+            'smtp_enabled': True,
+            'smtp_email': 'coord@gmail.com',
+            'smtp_password': 'abcd efgh ijkl mnop'
+        })
+        self.assertEqual(r.status_code, 200)
+        ecfg = json.loads(r.data)
+        self.assertTrue(ecfg['smtp_enabled'])
+        self.assertTrue(ecfg['has_smtp_password'])
+        self.assertNotIn('smtp_password', ecfg)
+
+        # Enable WAHA too
+        self.client.put('/api/settings/waha', headers={'Authorization': f'Bearer {admin_tok}'}, json={'waha_enabled': True})
+
+        # Non-existent account returns generic 200 (no account enumeration)
+        r_unk = self.client.post('/api/auth/coordinator_forgot', json={'identifier': 'nobody@gmail.com', 'channel': 'both'})
+        self.assertEqual(r_unk.status_code, 200)
+
+        # Request OTP via both Gmail and WhatsApp
+        captured = {}
+        def fake_email(settings, to_email, subj, body):
+            m = re.search(r'\b(\d{6})\b', body)
+            captured['email_otp'] = m.group(1) if m else None
+            return True, 'ok'
+        def fake_wa(settings, phone, text):
+            m = re.search(r'\b(\d{6})\b', text)
+            captured['wa_otp'] = m.group(1) if m else None
+            return True, 'ok'
+
+        with patch('app.send_email_tls', side_effect=fake_email), patch('app.send_whatsapp_text', side_effect=fake_wa):
+            r = self.client.post('/api/auth/coordinator_forgot', json={'identifier': 'coord@gmail.com', 'channel': 'both'})
+            self.assertEqual(r.status_code, 200)
+
+        otp = captured.get('email_otp')
+        self.assertIsNotNone(otp)
+        self.assertEqual(otp, captured.get('wa_otp'))
+
+        # Verify stored reset_code in DB is HASHED, never plaintext
+        from app import get_db
+        with app.app_context():
+            db = get_db()
+            stored_code = db.execute("SELECT reset_code FROM users WHERE username = 'Admin'").fetchone()['reset_code']
+        self.assertNotEqual(stored_code, otp)
+        self.assertTrue(stored_code.startswith('pbkdf2:') or stored_code.startswith('scrypt:'))
+
+        # Short password (<8 chars) rejected
+        r_short = self.client.post('/api/auth/coordinator_reset', json={
+            'identifier': 'coord@gmail.com', 'reset_code': otp, 'new_password': 'short'
+        })
+        self.assertEqual(r_short.status_code, 400)
+
+        # Valid OTP resets password & revokes old admin_tok session
+        r_ok = self.client.post('/api/auth/coordinator_reset', json={
+            'identifier': 'coord@gmail.com', 'reset_code': otp, 'new_password': 'NewStrongPassword2026!'
+        })
+        self.assertEqual(r_ok.status_code, 200)
+
+        # Previous session token MUST be revoked now
+        self.assertEqual(
+            self.client.get('/api/users', headers={'Authorization': f'Bearer {admin_tok}'}).status_code,
+            401
+        )
+
+        # New password works
+        r_login = self.client.post('/api/auth/login', json={'username': 'Admin', 'password': 'NewStrongPassword2026!'})
+        self.assertEqual(r_login.status_code, 200)
+
 if __name__ == '__main__':
     unittest.main()

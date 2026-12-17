@@ -12,10 +12,12 @@ CREATE TABLE IF NOT EXISTS users (
     is_active INTEGER DEFAULT 1,
     language TEXT DEFAULT 'en',
     phone TEXT,
+    email TEXT,
     profile_image TEXT,
     reset_code TEXT,
     reset_code_expires DATETIME,
     reset_requested INTEGER DEFAULT 0,
+    reset_attempts INTEGER DEFAULT 0,
     failed_attempts INTEGER DEFAULT 0,
     locked_until TEXT,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
