@@ -1438,19 +1438,25 @@ def tasks_list_create():
     
     if request.method == 'GET':
         limit = min(int(request.args.get('limit', 500)), 2000)
+        proto_cols = (
+            "p.name as protocol_name, p.steps as protocol_steps, p.description as protocol_description, "
+            "p.name_fr as protocol_name_fr, p.description_fr as protocol_description_fr, p.steps_fr as protocol_steps_fr, "
+            "p.name_ar as protocol_name_ar, p.description_ar as protocol_description_ar, p.steps_ar as protocol_steps_ar, "
+            "p.estimated_duration as protocol_duration"
+        )
         if current_user['role'] == 'worker':
-            query = "SELECT t.*, p.name as protocol_name, p.steps as protocol_steps, p.description as protocol_description, p.estimated_duration as protocol_duration, fn.name as node_name " \
+            query = f"SELECT t.*, {proto_cols}, fn.name as node_name " \
                     "FROM tasks t JOIN protocols p ON t.protocol_id = p.id JOIN facility_nodes fn ON t.node_id = fn.id " \
                     "WHERE t.worker_id = ? ORDER BY t.id DESC LIMIT ?"
             rows = db.execute(query, (current_user['id'], limit)).fetchall()
         elif current_user['role'] == 'validator':
-            query = "SELECT t.*, p.name as protocol_name, p.steps as protocol_steps, p.description as protocol_description, p.estimated_duration as protocol_duration, fn.name as node_name, w.name as worker_name, s.name as supervisor_name " \
+            query = f"SELECT t.*, {proto_cols}, fn.name as node_name, w.name as worker_name, s.name as supervisor_name " \
                     "FROM tasks t JOIN protocols p ON t.protocol_id = p.id JOIN facility_nodes fn ON t.node_id = fn.id " \
                     "JOIN users w ON t.worker_id = w.id JOIN users s ON t.supervisor_id = s.id " \
                     "WHERE t.status = 'pending_validation' ORDER BY t.id DESC LIMIT ?"
             rows = db.execute(query, (limit,)).fetchall()
         else:
-            query = "SELECT t.*, p.name as protocol_name, p.steps as protocol_steps, p.description as protocol_description, p.estimated_duration as protocol_duration, fn.name as node_name, w.name as worker_name, s.name as supervisor_name " \
+            query = f"SELECT t.*, {proto_cols}, fn.name as node_name, w.name as worker_name, s.name as supervisor_name " \
                     "FROM tasks t JOIN protocols p ON t.protocol_id = p.id JOIN facility_nodes fn ON t.node_id = fn.id " \
                     "JOIN users w ON t.worker_id = w.id JOIN users s ON t.supervisor_id = s.id " \
                     "ORDER BY t.id DESC LIMIT ?"
@@ -1490,8 +1496,15 @@ def tasks_list_create():
         result = []
         for r in rows:
             t_dict = dict(r)
-            if t_dict.get('protocol_steps'):
-                t_dict['protocol_steps'] = json.loads(t_dict['protocol_steps'])
+            for skey in ('protocol_steps', 'protocol_steps_fr', 'protocol_steps_ar'):
+                raw = t_dict.get(skey)
+                if raw and isinstance(raw, str):
+                    try:
+                        t_dict[skey] = json.loads(raw)
+                    except Exception:
+                        t_dict[skey] = []
+                elif not raw:
+                    t_dict[skey] = []
             t_dict['consumptions'] = cons_by_task.get(t_dict['id'], [])
             t_dict['protocol_requirements'] = reqs_by_proto.get(t_dict['protocol_id'], [])
             result.append(t_dict)

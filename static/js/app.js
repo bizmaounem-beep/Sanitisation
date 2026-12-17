@@ -1040,6 +1040,77 @@ const App = {
         });
     },
 
+    getLocalizedProtocol(p) {
+        const lang = i18n.currentLang || 'en';
+        if (lang === 'fr') {
+            return {
+                name: p.name_fr || p.name || p.name_ar || '',
+                description: p.description_fr || p.description || p.description_ar || '',
+                steps: (p.steps_fr && p.steps_fr.length) ? p.steps_fr : ((p.steps && p.steps.length) ? p.steps : (p.steps_ar || []))
+            };
+        }
+        if (lang === 'ar') {
+            return {
+                name: p.name_ar || p.name || p.name_fr || '',
+                description: p.description_ar || p.description || p.description_fr || '',
+                steps: (p.steps_ar && p.steps_ar.length) ? p.steps_ar : ((p.steps && p.steps.length) ? p.steps : (p.steps_fr || []))
+            };
+        }
+        return {
+            name: p.name || p.name_fr || p.name_ar || '',
+            description: p.description || p.description_fr || p.description_ar || '',
+            steps: (p.steps && p.steps.length) ? p.steps : ((p.steps_fr && p.steps_fr.length) ? p.steps_fr : (p.steps_ar || []))
+        };
+    },
+
+    getLocalizedTaskProtocol(t) {
+        return this.getLocalizedProtocol({
+            name: t.protocol_name,
+            description: t.protocol_description,
+            steps: t.protocol_steps,
+            name_fr: t.protocol_name_fr,
+            description_fr: t.protocol_description_fr,
+            steps_fr: t.protocol_steps_fr,
+            name_ar: t.protocol_name_ar,
+            description_ar: t.protocol_description_ar,
+            steps_ar: t.protocol_steps_ar,
+        });
+    },
+
+    renderInlineTaskProtocol(t) {
+        const lp = this.getLocalizedTaskProtocol(t);
+        const stepsHTML = (lp.steps && lp.steps.length > 0)
+            ? `<ol style="margin:6px 0 0 0; padding-inline-start:20px; display:flex; flex-direction:column; gap:6px; font-size:13px; color:var(--text-primary);">${lp.steps.map(s => `<li>${this.escapeHTML(s)}</li>`).join('')}</ol>`
+            : `<div style="font-size:12px; color:var(--text-muted);">No steps defined.</div>`;
+        const reqsHTML = (t.protocol_requirements && t.protocol_requirements.length > 0)
+            ? `<div style="margin-top:12px;">
+                    <div style="font-size:12px; font-weight:600; color:var(--text-secondary); margin-bottom:4px; display:flex; align-items:center; gap:6px;">${Icons.flask(13)} <span data-i18n="required_items">Required Chemicals &amp; Materials</span></div>
+                    <ul style="margin:0; padding-inline-start:20px; font-size:13px; color:var(--text-secondary); display:flex; flex-direction:column; gap:4px;">
+                        ${t.protocol_requirements.map(req => `<li>${this.escapeHTML(req.item_name)}: <b style="color:var(--text-primary);">${req.quantity_required} ${this.escapeHTML(req.unit)}</b></li>`).join('')}
+                    </ul>
+               </div>`
+            : '';
+
+        return `
+            <div style="margin-top:14px; padding:14px; border-radius:var(--radius-md); background:var(--bg-raised); border:1px solid var(--border-strong);">
+                <div class="flex-between" style="margin-bottom:8px; gap:8px;">
+                    <div style="font-size:13px; font-weight:600; color:var(--accent); display:flex; align-items:center; gap:6px;">
+                        ${Icons.protocols(14)} <span data-i18n="select_protocol">Sanitation Protocol</span>
+                    </div>
+                    <span class="mono-num" style="font-size:12px; color:var(--text-secondary); display:inline-flex; align-items:center; gap:4px;">
+                        ${Icons.clock(13)} ${t.protocol_duration || 0} <span data-i18n="min_label">mins</span>
+                    </span>
+                </div>
+                ${lp.description ? `<p style="font-size:13px; color:var(--text-secondary); margin:0 0 10px 0; line-height:1.45;">${this.escapeHTML(lp.description)}</p>` : ''}
+                <div>
+                    <div style="font-size:12px; font-weight:600; color:var(--text-secondary);" data-i18n="steps">Steps</div>
+                    ${stepsHTML}
+                </div>
+                ${reqsHTML}
+            </div>
+        `;
+    },
+
     // --- Navigation Routing ---
     switchView(viewName) {
         if (!this.hasScreenPermission(viewName)) {
@@ -1215,7 +1286,7 @@ const App = {
                 } else {
                     waitingTasksHTML += waitingTasks.map(t => `
                                     <tr>
-                                        <td style="font-weight:600;">${this.escapeHTML(t.protocol_name)}</td>
+                                        <td style="font-weight:600;"><bdi>${this.escapeHTML(this.getLocalizedTaskProtocol(t).name)}</bdi></td>
                                         <td>${this.escapeHTML(t.node_name)}</td>
                                         <td>${this.escapeHTML(t.worker_name || '')}</td>
                                         <td><span class="status-badge badge-${t.status}">${i18n.t(`task_status_${t.status}`)}</span></td>
@@ -1263,7 +1334,7 @@ const App = {
                         const displayElapsed = elapsedMins >= 0 ? `${elapsedMins} ${i18n.t('min_label')}` : `0 ${i18n.t('min_label')}`;
                         return `
                                     <tr>
-                                        <td style="font-weight:600;">${this.escapeHTML(t.protocol_name)}</td>
+                                        <td style="font-weight:600;"><bdi>${this.escapeHTML(this.getLocalizedTaskProtocol(t).name)}</bdi></td>
                                         <td>${this.escapeHTML(t.node_name)}</td>
                                         <td>${this.escapeHTML(t.worker_name || '')}</td>
                                         <td><span class="status-badge badge-${t.status}">${i18n.t(`task_status_${t.status}`)}</span></td>
@@ -2406,14 +2477,26 @@ const App = {
                 const hasFr = !!(p.name_fr);
                 const hasEn = !!(p.name);
                 const hasAr = !!(p.name_ar);
-                // Default display language: FR first, else EN
-                const defaultLang = hasFr ? 'fr' : 'en';
+                // Follow the active UI language if available on this protocol, else fallback cleanly
+                const appLang = i18n.currentLang || 'en';
+                const defaultLang = (appLang === 'ar' && hasAr) ? 'ar'
+                    : (appLang === 'fr' && hasFr) ? 'fr'
+                    : (appLang === 'en' && hasEn) ? 'en'
+                    : (hasFr ? 'fr' : (hasEn ? 'en' : 'ar'));
+
+                const activeStyle = 'padding:3px 9px; font-size:11px; font-weight:700; border-radius:6px; background:var(--primary-glow); color:var(--primary); border:1px solid var(--primary); cursor:pointer;';
+                const inactiveStyle = 'padding:3px 9px; font-size:11px; font-weight:700; border-radius:6px; background:transparent; color:var(--text-secondary); border:1px solid var(--border-color); cursor:pointer;';
 
                 const langBtns = [
-                    hasFr ? `<button type="button" onclick="App.switchCardLang(${p.id}, 'fr', this)" class="proto-card-lang-btn proto-card-lang-active" style="padding:3px 9px; font-size:11px; font-weight:700; border-radius:6px; background:var(--primary-glow); color:var(--primary); border:1px solid var(--primary); cursor:pointer;">FR</button>` : '',
-                    hasEn ? `<button type="button" onclick="App.switchCardLang(${p.id}, 'en', this)" class="proto-card-lang-btn" style="padding:3px 9px; font-size:11px; font-weight:700; border-radius:6px; background:transparent; color:var(--text-secondary); border:1px solid var(--border-color); cursor:pointer;">EN</button>` : '',
-                    hasAr ? `<button type="button" onclick="App.switchCardLang(${p.id}, 'ar', this)" class="proto-card-lang-btn" style="padding:3px 9px; font-size:11px; font-weight:700; border-radius:6px; background:transparent; color:var(--text-secondary); border:1px solid var(--border-color); cursor:pointer;">AR</button>` : '',
+                    hasFr ? `<button type="button" onclick="App.switchCardLang(${p.id}, 'fr', this)" class="proto-card-lang-btn ${defaultLang === 'fr' ? 'proto-card-lang-active' : ''}" style="${defaultLang === 'fr' ? activeStyle : inactiveStyle}">FR</button>` : '',
+                    hasEn ? `<button type="button" onclick="App.switchCardLang(${p.id}, 'en', this)" class="proto-card-lang-btn ${defaultLang === 'en' ? 'proto-card-lang-active' : ''}" style="${defaultLang === 'en' ? activeStyle : inactiveStyle}">EN</button>` : '',
+                    hasAr ? `<button type="button" onclick="App.switchCardLang(${p.id}, 'ar', this)" class="proto-card-lang-btn ${defaultLang === 'ar' ? 'proto-card-lang-active' : ''}" style="${defaultLang === 'ar' ? activeStyle : inactiveStyle}">AR</button>` : '',
                 ].filter(Boolean).join('');
+
+                const initialName = defaultLang === 'ar' ? (p.name_ar || p.name) : (defaultLang === 'fr' ? (p.name_fr || p.name) : (p.name || p.name_fr));
+                const initialDesc = defaultLang === 'ar' ? (p.description_ar || p.description || '') : (defaultLang === 'fr' ? (p.description_fr || p.description || '') : (p.description || p.description_fr || ''));
+                const initialSteps = defaultLang === 'ar' ? ((p.steps_ar && p.steps_ar.length) ? p.steps_ar : p.steps)
+                    : (defaultLang === 'fr' ? ((p.steps_fr && p.steps_fr.length) ? p.steps_fr : p.steps) : p.steps);
 
                 // Embed all language data as JSON in data attributes
                 const encode = v => this.escapeHTML(JSON.stringify(v));
@@ -2434,7 +2517,7 @@ const App = {
 
                     <div class="flex-between" style="align-items:flex-start; gap:12px;">
                         <div id="proto-card-title-${p.id}" style="color:var(--info); font-size:16px; font-weight:700; flex:1;">
-                            ${this.escapeHTML(defaultLang === 'fr' && p.name_fr ? p.name_fr : p.name)}
+                            ${this.escapeHTML(initialName)}
                         </div>
                         <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
                             <div style="display:flex; gap:4px;">${langBtns}</div>
@@ -2443,13 +2526,13 @@ const App = {
                     </div>
 
                     <p id="proto-card-desc-${p.id}" style="font-size:13px; color:var(--text-secondary); margin-top:8px;">
-                        ${this.escapeHTML(defaultLang === 'fr' && p.description_fr ? p.description_fr : (p.description || ''))}
+                        ${this.escapeHTML(initialDesc)}
                     </p>
 
                     <div id="proto-card-steps-${p.id}" style="margin-top:12px;">
-                        <span style="font-size:12px; font-weight:700; color:var(--primary);">Steps:</span>
-                        <ol style="margin-left:16px; font-size:12px; color:var(--text-primary); list-style-type:decimal;">
-                            ${(defaultLang === 'fr' && p.steps_fr && p.steps_fr.length ? p.steps_fr : p.steps).map(s => `<li>${this.escapeHTML(s)}</li>`).join('')}
+                        <span style="font-size:12px; font-weight:700; color:var(--primary);" data-i18n="steps">Steps:</span>
+                        <ol style="padding-inline-start:20px; font-size:12px; color:var(--text-primary); list-style-type:decimal;">
+                            ${(initialSteps || []).map(s => `<li>${this.escapeHTML(s)}</li>`).join('')}
                         </ol>
                     </div>
 
@@ -3310,7 +3393,7 @@ const App = {
 
                 const protocols = await API.getProtocols();
                 const protoSelect = document.getElementById('task-protocol');
-                protoSelect.innerHTML = protocols.map(p => `<option value="${p.id}">${p.name}</option>`).join('');
+                protoSelect.innerHTML = protocols.map(p => `<option value="${p.id}">${this.escapeHTML(this.getLocalizedProtocol(p).name)}</option>`).join('');
 
                 const users = await API.getUsers();
                 const assignees = users.filter(u => ['worker', 'supervisor', 'coordinator'].includes(u.role) && u.is_active);
@@ -3342,25 +3425,27 @@ const App = {
                     new Date(t.end_time || t.created_at).toDateString() === todayStr);
 
                 const renderSingleTask = (t) => {
+                    const locProto = this.getLocalizedTaskProtocol(t);
                     let actionButtonsHTML = '';
+                    let inlineProtocolHTML = '';
                     if (t.status === 'assigned') {
                         actionButtonsHTML = `
                             <div style="display:flex; gap:8px;">
-                                <button class="btn btn-secondary btn-sm" onclick="App.openTaskProtocolModal(${t.id})">${Icons.protocols(14)} View Protocol</button>
                                 <button class="btn btn-info btn-sm" onclick="App.updateTaskStatus(${t.id}, 'accepted')" data-i18n="btn_accept">Accept</button>
                             </div>
                         `;
                     } else if (t.status === 'accepted') {
+                        // Show full protocol inline right after Accept so worker reads it and scrolls down to Start
+                        inlineProtocolHTML = this.renderInlineTaskProtocol(t);
                         actionButtonsHTML = `
-                            <div style="display:flex; gap:8px;">
-                                <button class="btn btn-secondary btn-sm" onclick="App.openTaskProtocolModal(${t.id})">${Icons.protocols(14)} View Protocol</button>
-                                <button class="btn btn-primary btn-sm" onclick="App.openTaskStartModal(${t.id})" data-i18n="btn_start">Start</button>
+                            <div style="display:flex; gap:8px; width:100%;">
+                                <button class="btn btn-primary" style="width:100%;" onclick="App.openTaskStartModal(${t.id})" data-i18n="btn_start">Start</button>
                             </div>
                         `;
                     } else if (t.status === 'in_progress') {
+                        inlineProtocolHTML = this.renderInlineTaskProtocol(t);
                         actionButtonsHTML = `
-                            <div style="display:flex; justify-content:space-between; align-items:center; width:100%; gap:12px; flex-wrap:wrap;">
-                                <button class="btn btn-secondary btn-sm" onclick="App.openTaskProtocolModal(${t.id})">${Icons.protocols(14)} View Protocol</button>
+                            <div style="display:flex; justify-content:flex-end; align-items:center; width:100%; gap:12px; flex-wrap:wrap;">
                                 <div class="flex-gap-12">
                                     <button class="btn btn-secondary btn-sm" onclick="App.updateTaskStatus(${t.id}, 'accepted')" data-i18n="btn_pause">Pause</button>
                                     <button class="btn btn-success btn-sm" onclick="App.openTaskCompletionModal(${t.id})" data-i18n="btn_complete">Complete</button>
@@ -3372,7 +3457,6 @@ const App = {
                             <div style="display:flex; flex-direction:column; gap:8px; width:100%;">
                                 <div class="text-danger" style="font-size:12px; font-weight:500;"><span data-i18n="rejection_reason">Reason</span>: ${this.escapeHTML(t.rejection_reason || '')}</div>
                                 <div style="display:flex; gap:8px; justify-content:flex-end;">
-                                    <button class="btn btn-secondary btn-sm" onclick="App.openTaskProtocolModal(${t.id})">${Icons.protocols(14)} View Protocol</button>
                                     <button class="btn btn-info btn-sm" onclick="App.updateTaskStatus(${t.id}, 'accepted')" data-i18n="btn_accept">Accept & Restart</button>
                                 </div>
                             </div>
@@ -3395,7 +3479,7 @@ const App = {
                             <div class="flex-between">
                                 <div style="display:flex; align-items:center; gap:8px; min-width:0;">
                                     <span class="shift-stamp" style="font-size:12px; color:var(--text-muted);">#${t.id}</span>
-                                    <h4 style="font-size:15px; font-weight:500;"><bdi>${this.escapeHTML(t.protocol_name)}</bdi></h4>
+                                    <h4 style="font-size:15px; font-weight:500;"><bdi>${this.escapeHTML(locProto.name)}</bdi></h4>
                                 </div>
                                 <span class="status-badge badge-${this.escapeHTML(t.status)}">${this.escapeHTML(i18n.t(`task_status_${t.status}`))}</span>
                             </div>
@@ -3410,6 +3494,7 @@ const App = {
                             </div>
                             
                             ${locationImageHTML}
+                            ${inlineProtocolHTML}
                             
                             ${t.consumptions && t.consumptions.length > 0 ? `
                                 <div style="margin-top:12px; font-size:12px;">
@@ -3446,22 +3531,22 @@ const App = {
                 `;
             } else {
                 listContainer.innerHTML = tasks.map(t => {
+                    const locProto = this.getLocalizedTaskProtocol(t);
                     let actionButtonsHTML = '';
+                    let inlineProtocolHTML = '';
 
-                    // If this task is assigned to the current supervisor/coordinator to execute, show execution controls
+                    // If this task is assigned to the current supervisor/coordinator to execute, show inline protocol after Accept + execution controls
                     if (t.worker_id === this.state.currentUser.id) {
                         if (t.status === 'assigned') {
-                            actionButtonsHTML += `<button class="btn btn-secondary btn-sm" onclick="App.openTaskProtocolModal(${t.id})">${Icons.protocols(14)} View Protocol</button> `;
                             actionButtonsHTML += `<button class="btn btn-info btn-sm" onclick="App.updateTaskStatus(${t.id}, 'accepted')" data-i18n="btn_accept">Accept</button>`;
                         } else if (t.status === 'accepted') {
-                            actionButtonsHTML += `<button class="btn btn-secondary btn-sm" onclick="App.openTaskProtocolModal(${t.id})">${Icons.protocols(14)} View Protocol</button> `;
+                            inlineProtocolHTML = this.renderInlineTaskProtocol(t);
                             actionButtonsHTML += `<button class="btn btn-primary btn-sm" onclick="App.openTaskStartModal(${t.id})" data-i18n="btn_start">Start</button>`;
                         } else if (t.status === 'in_progress') {
-                            actionButtonsHTML += `<button class="btn btn-secondary btn-sm" onclick="App.openTaskProtocolModal(${t.id})">${Icons.protocols(14)} View Protocol</button> `;
+                            inlineProtocolHTML = this.renderInlineTaskProtocol(t);
                             actionButtonsHTML += `<button class="btn btn-secondary btn-sm" onclick="App.updateTaskStatus(${t.id}, 'accepted')" data-i18n="btn_pause">Pause</button> `;
                             actionButtonsHTML += `<button class="btn btn-success btn-sm" onclick="App.openTaskCompletionModal(${t.id})" data-i18n="btn_complete">Complete</button>`;
                         } else if (t.status === 'rejected') {
-                            actionButtonsHTML += `<button class="btn btn-secondary btn-sm" onclick="App.openTaskProtocolModal(${t.id})">${Icons.protocols(14)} View Protocol</button> `;
                             actionButtonsHTML += `<button class="btn btn-info btn-sm" onclick="App.updateTaskStatus(${t.id}, 'accepted')" data-i18n="btn_accept">Accept</button>`;
                         }
                     }
@@ -3497,7 +3582,7 @@ const App = {
                             <div class="flex-between">
                                 <div style="display:flex; align-items:center; gap:8px; min-width:0;">
                                     <span class="shift-stamp" style="font-size:12px; color:var(--text-muted);">#${t.id}</span>
-                                    <h4 style="font-size:15px; font-weight:500;"><bdi>${this.escapeHTML(t.protocol_name)}</bdi></h4>
+                                    <h4 style="font-size:15px; font-weight:500;"><bdi>${this.escapeHTML(locProto.name)}</bdi></h4>
                                 </div>
                                 <span class="status-badge badge-${this.escapeHTML(t.status)}">${this.escapeHTML(i18n.t(`task_status_${t.status}`))}</span>
                             </div>
@@ -3512,6 +3597,7 @@ const App = {
                             </div>
                             
                             ${locationImageHTML}
+                            ${inlineProtocolHTML}
                             
                             ${t.consumptions && t.consumptions.length > 0 ? `
                                 <div style="margin-top:12px; font-size:12px;">
@@ -3580,15 +3666,16 @@ const App = {
         const task = this.state.tasks.find(t => t.id === taskId);
         if (!task) return;
 
-        document.getElementById('proto-modal-name').textContent = task.protocol_name;
-        document.getElementById('proto-modal-desc').textContent = task.protocol_description || 'No description provided.';
+        const lp = this.getLocalizedTaskProtocol(task);
+        document.getElementById('proto-modal-name').textContent = lp.name;
+        document.getElementById('proto-modal-desc').textContent = lp.description || 'No description provided.';
         document.getElementById('proto-modal-duration').textContent = `${task.protocol_duration || 0} ${i18n.t('min_label')}`;
 
         // Render steps
         const stepsContainer = document.getElementById('proto-modal-steps');
-        if (task.protocol_steps && task.protocol_steps.length > 0) {
-            stepsContainer.innerHTML = `<ol style="padding-left: 20px; display: flex; flex-direction: column; gap: 8px; margin: 0;">` +
-                task.protocol_steps.map(step => `
+        if (lp.steps && lp.steps.length > 0) {
+            stepsContainer.innerHTML = `<ol style="padding-inline-start: 20px; display: flex; flex-direction: column; gap: 8px; margin: 0;">` +
+                lp.steps.map(step => `
                     <li style="color: var(--text-primary); font-size: 14px;">
                         ${this.escapeHTML(step)}
                     </li>
@@ -3776,16 +3863,16 @@ const App = {
             }
         }
 
-        // Load steps as checklist compliance
+        // Load localized steps as checklist compliance directly from the task's protocol data
         const stepsContainer = document.getElementById('complete-task-steps');
-        // Fetch matching protocol to grab steps details
-        const protocol = this.state.protocols.find(p => p.name === task.protocol_name);
+        const locProto = this.getLocalizedTaskProtocol(task);
+        const protocol = this.state.protocols.find(p => p.id === task.protocol_id || p.name === task.protocol_name);
 
-        if (protocol && protocol.steps) {
-            stepsContainer.innerHTML = protocol.steps.map((step, idx) => `
+        if (locProto.steps && locProto.steps.length > 0) {
+            stepsContainer.innerHTML = locProto.steps.map((step, idx) => `
                 <div class="step-checklist-item" onclick="App.toggleChecklistStep(this)">
                     <input type="checkbox" class="step-checklist-checkbox" id="step-chk-${idx}" required>
-                    <span id="step-lbl-${idx}">${step}</span>
+                    <span id="step-lbl-${idx}">${this.escapeHTML(step)}</span>
                 </div>
             `).join('');
         } else {
@@ -3794,8 +3881,11 @@ const App = {
 
         // Load consumption auto-fills based on protocol requirements
         const consContainer = document.getElementById('complete-task-consumptions');
-        if (protocol && protocol.requirements) {
-            consContainer.innerHTML = protocol.requirements.map(r => `
+        const reqs = (protocol && protocol.requirements && protocol.requirements.length)
+            ? protocol.requirements
+            : (task.protocol_requirements || []);
+        if (reqs.length > 0) {
+            consContainer.innerHTML = reqs.map(r => `
                 <div class="flex-gap-12">
                     <span style="flex:2; font-size:14px; font-weight:500;">${r.item_name} (${r.unit})</span>
                     <input type="number" step="0.1" class="form-control completion-cons-qty-req" style="flex:1;" 
