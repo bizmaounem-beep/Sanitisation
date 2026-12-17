@@ -2,8 +2,8 @@
 waha_service.py
 ---------------
 Lightweight, zero-dependency HTTP client for self-hosted WAHA (WhatsApp HTTP API).
-Sends non-blocking background notifications so an offline WAHA container never
-interrupts factory sanitation operations.
+Supports customizable message templates, local phone normalization via default
+country code, non-blocking background dispatch, and delivery logging.
 """
 import base64
 import json
@@ -21,14 +21,33 @@ DEFAULT_WAHA_SETTINGS = {
     'waha_url': os.environ.get('WAHA_URL', 'http://localhost:3000'),
     'waha_api_key': os.environ.get('WAHA_API_KEY', ''),
     'waha_session': os.environ.get('WAHA_SESSION', 'default'),
+    'waha_default_country_code': os.environ.get('WAHA_COUNTRY_CODE', '212'),
     'waha_notify_assigned': '1',
     'waha_notify_submitted': '1',
     'waha_notify_validated': '1',
     'waha_notify_low_stock': '1',
+    'waha_tpl_assigned': '',
+    'waha_tpl_submitted': '',
+    'waha_tpl_validated_approved': '',
+    'waha_tpl_validated_rejected': '',
+    'waha_tpl_low_stock': '',
 }
 
 
-def format_chat_id(phone: str) -> str:
+class _SafeDict(dict):
+    def __missing__(self, key):
+        return '{' + key + '}'
+
+
+def render_template(template: str, values: dict) -> str:
+    """Safely substitute {placeholders} without raising on unknown keys."""
+    try:
+        return template.format_map(_SafeDict(values))
+    except Exception:
+        return template
+
+
+def format_chat_id(phone: str, default_country_code: str = '') -> str:
     """Convert a phone number or group JID into a WAHA chatId."""
     if not phone:
         return ''
@@ -38,6 +57,10 @@ def format_chat_id(phone: str) -> str:
     digits = re.sub(r'\D', '', cleaned)
     if digits.startswith('00'):
         digits = digits[2:]
+    elif digits.startswith('0') and default_country_code:
+        cc = re.sub(r'\D', '', str(default_country_code))
+        if cc:
+            digits = cc + digits[1:]
     if not digits:
         return ''
     return f'{digits}@c.us'
@@ -127,7 +150,6 @@ def start_waha_session(settings: dict) -> dict:
     if not base_url:
         return {'ok': False, 'message': 'WAHA URL is not configured'}
 
-    # 1. Try modern WAHA: POST /api/sessions {"name": session, "start": true}
     attempts = [
         (f'{base_url}/api/sessions', {'name': session, 'start': True}),
         (f'{base_url}/api/sessions/{session}/start', None),
@@ -143,7 +165,6 @@ def start_waha_session(settings: dict) -> dict:
         except urllib.error.HTTPError as e:
             err_body = e.read().decode('utf-8', errors='replace')[:200]
             if e.code == 422 and 'already' in err_body.lower():
-                # Session exists; try explicit start endpoint next or treat as started
                 last_err = err_body
                 continue
             if e.code == 404:
@@ -193,12 +214,13 @@ def send_whatsapp_text(settings: dict, phone: str, text: str) -> tuple[bool, str
     base_url = (settings.get('waha_url') or '').rstrip('/')
     session = settings.get('waha_session') or 'default'
     api_key = settings.get('waha_api_key') or ''
-    chat_id = format_chat_id(phone)
+    default_cc = settings.get('waha_default_country_code') or ''
+    chat_id = format_chat_id(phone, default_cc)
 
     if not base_url:
         return False, 'WAHA URL is not configured'
     if not chat_id:
-        return False, 'Invalid or empty recipient phone number'
+        return False, f'Invalid or empty recipient phone number ({phone!r})'
 
     payload = {
         'session': session,
@@ -211,22 +233,22 @@ def send_whatsapp_text(settings: dict, phone: str, text: str) -> tuple[bool, str
             method='POST',
             api_key=api_key,
             payload=payload,
-            timeout=5,
+            timeout=8,
         )
         if 200 <= code < 300:
             logger.info('WAHA message sent to %s', chat_id)
-            return True, 'Message sent'
-        return False, f'WAHA returned HTTP {code}'
+            return True, f'Sent to {chat_id}'
+        return False, f'WAHA returned HTTP {code} for {chat_id}'
     except urllib.error.HTTPError as e:
         err_body = e.read().decode('utf-8', errors='replace')[:200]
         logger.warning('WAHA HTTP error %s sending to %s: %s', e.code, chat_id, err_body)
-        return False, f'WAHA HTTP {e.code}: {err_body}'
+        return False, f'WAHA HTTP {e.code} ({chat_id}): {err_body}'
     except Exception as e:
         logger.warning('WAHA delivery failed for %s: %s', chat_id, e)
-        return False, str(e)
+        return False, f'Failed ({chat_id}): {e}'
 
 
-def dispatch_whatsapp_messages(settings: dict, recipients_with_messages: list[tuple[str, str]]):
+def dispatch_whatsapp_messages(settings: dict, recipients_with_messages: list[tuple[str, str]], on_result=None):
     """Send one or more (phone, text) messages in a background daemon thread."""
     if settings.get('waha_enabled') != '1':
         return
@@ -238,37 +260,74 @@ def dispatch_whatsapp_messages(settings: dict, recipients_with_messages: list[tu
 
     def _worker():
         for phone, text in valid:
-            send_whatsapp_text(snapshot, phone, text)
+            ok, detail = send_whatsapp_text(snapshot, phone, text)
+            if on_result:
+                try:
+                    on_result(phone, ok, detail)
+                except Exception:
+                    pass
 
     threading.Thread(target=_worker, daemon=True).start()
 
 
-# --- Trilingual Message Builders (EN / FR / AR) ---
+# --- Customizable + Trilingual Message Builders (EN / FR / AR) ---
 
-def build_task_assigned_msg(lang: str, task_id: int, protocol_name: str, node_name: str, supervisor_name: str) -> str:
+def build_task_assigned_msg(
+    lang: str,
+    task_id: int,
+    protocol_name: str,
+    node_name: str,
+    supervisor_name: str,
+    worker_name: str = '',
+    custom_template: str = '',
+) -> str:
+    if custom_template and custom_template.strip():
+        return render_template(custom_template.strip(), {
+            'task_id': task_id,
+            'protocol': protocol_name,
+            'machine': node_name,
+            'worker': worker_name,
+            'supervisor': supervisor_name,
+        })
     if lang == 'fr':
         return (
             f"Nouvelle tâche d'assainissement #{task_id}\n"
             f"Protocole : {protocol_name}\n"
             f"Zone / Machine : {node_name}\n"
-            f"Assignée par : {supervisor_name}"
+            f"Superviseur : {supervisor_name}"
         )
     if lang == 'ar':
         return (
             f"مهمة تعقيم جديدة #{task_id}\n"
             f"البروتوكول: {protocol_name}\n"
             f"المنطقة / الآلة: {node_name}\n"
-            f"تم التعيين بواسطة: {supervisor_name}"
+            f"المشرف: {supervisor_name}"
         )
     return (
         f"New Sanitation Task #{task_id}\n"
         f"Protocol: {protocol_name}\n"
         f"Area / Machine: {node_name}\n"
-        f"Assigned by: {supervisor_name}"
+        f"Supervisor: {supervisor_name}"
     )
 
 
-def build_task_submitted_msg(lang: str, task_id: int, protocol_name: str, node_name: str, worker_name: str) -> str:
+def build_task_submitted_msg(
+    lang: str,
+    task_id: int,
+    protocol_name: str,
+    node_name: str,
+    worker_name: str,
+    supervisor_name: str = '',
+    custom_template: str = '',
+) -> str:
+    if custom_template and custom_template.strip():
+        return render_template(custom_template.strip(), {
+            'task_id': task_id,
+            'protocol': protocol_name,
+            'machine': node_name,
+            'worker': worker_name,
+            'supervisor': supervisor_name,
+        })
     if lang == 'fr':
         return (
             f"Tâche #{task_id} en attente de validation\n"
@@ -291,7 +350,26 @@ def build_task_submitted_msg(lang: str, task_id: int, protocol_name: str, node_n
     )
 
 
-def build_task_validated_msg(lang: str, task_id: int, protocol_name: str, node_name: str, approved: bool, reason: str = '') -> str:
+def build_task_validated_msg(
+    lang: str,
+    task_id: int,
+    protocol_name: str,
+    node_name: str,
+    approved: bool,
+    reason: str = '',
+    worker_name: str = '',
+    custom_approved_template: str = '',
+    custom_rejected_template: str = '',
+) -> str:
+    tpl = custom_approved_template if approved else custom_rejected_template
+    if tpl and tpl.strip():
+        return render_template(tpl.strip(), {
+            'task_id': task_id,
+            'protocol': protocol_name,
+            'machine': node_name,
+            'worker': worker_name,
+            'reason': reason,
+        })
     if approved:
         if lang == 'fr':
             return f"Tâche #{task_id} approuvée\nProtocole : {protocol_name}\nZone / Machine : {node_name}"
@@ -306,7 +384,21 @@ def build_task_validated_msg(lang: str, task_id: int, protocol_name: str, node_n
         return f"Task #{task_id} Rejected\nProtocol: {protocol_name}\nArea / Machine: {node_name}\nReason: {reason}"
 
 
-def build_low_stock_msg(lang: str, item_name: str, stock: float, min_stock: float, unit: str) -> str:
+def build_low_stock_msg(
+    lang: str,
+    item_name: str,
+    stock: float,
+    min_stock: float,
+    unit: str,
+    custom_template: str = '',
+) -> str:
+    if custom_template and custom_template.strip():
+        return render_template(custom_template.strip(), {
+            'item': item_name,
+            'stock': stock,
+            'min_stock': min_stock,
+            'unit': unit,
+        })
     if lang == 'fr':
         return (
             f"Alerte stock bas : {item_name}\n"

@@ -903,5 +903,93 @@ class SanitationSystemTestCase(unittest.TestCase):
             self.assertEqual(sent_val[0][0], '+212600000003')
             self.assertIn('Needs second rinse', sent_val[0][1])
 
+    def test_waha_local_phone_templates_and_logs(self):
+        """Local numbers normalize with default country code, custom templates render, and delivery logs are queryable."""
+        from unittest.mock import patch
+        from utils.waha_service import format_chat_id, build_task_assigned_msg
+
+        # Local number starting with 0 gets default country code
+        self.assertEqual(format_chat_id('0612345678', '212'), '212612345678@c.us')
+        self.assertEqual(format_chat_id('+212 6 12 34 56 78', '212'), '212612345678@c.us')
+
+        # Custom template substitution
+        custom_msg = build_task_assigned_msg(
+            'en', 42, 'Deep Clean', 'Line 1',
+            worker_name='Ali', supervisor_name='Sara',
+            custom_template='Hi {worker}, clean {machine} ({protocol}) [#{task_id}] - {supervisor}'
+        )
+        self.assertEqual(custom_msg, 'Hi Ali, clean Line 1 (Deep Clean) [#42] - Sara')
+
+        admin_tok = json.loads(self.client.post('/api/auth/login', json={'username': 'Admin', 'password': 'Admin2026'}).data)['token']
+
+        # Save default country code & custom template via API
+        r = self.client.put('/api/settings/waha', headers={'Authorization': f'Bearer {admin_tok}'}, json={
+            'waha_enabled': True,
+            'waha_default_country_code': '212',
+            'waha_tpl_assigned': 'CUSTOM #{task_id}: {machine} -> {worker}'
+        })
+        self.assertEqual(r.status_code, 200)
+        cfg = json.loads(r.data)
+        self.assertEqual(cfg['waha_default_country_code'], '212')
+        self.assertEqual(cfg['waha_tpl_assigned'], 'CUSTOM #{task_id}: {machine} -> {worker}')
+
+        # Set a local phone number on worker1 (id=3)
+        self.client.put('/api/users/3', headers={'Authorization': f'Bearer {admin_tok}'}, json={'phone': '0611223344'})
+
+        with patch('app.dispatch_whatsapp_messages') as mock_dispatch:
+            r = self.client.post('/api/tasks', headers={'Authorization': f'Bearer {admin_tok}'}, json={
+                'node_id': 6, 'protocol_id': 1, 'worker_id': 3
+            })
+            self.assertEqual(r.status_code, 200)
+            self.assertEqual(mock_dispatch.call_count, 1)
+            msg_text = mock_dispatch.call_args[0][1][0][1]
+            self.assertTrue(msg_text.startswith('CUSTOM #'))
+
+        # Trigger a WAHA_SKIPPED log by assigning to a user without phone (supervisor1 id=2)
+        with patch('app.dispatch_whatsapp_messages') as mock_dispatch:
+            r = self.client.post('/api/tasks', headers={'Authorization': f'Bearer {admin_tok}'}, json={
+                'node_id': 6, 'protocol_id': 1, 'worker_id': 2
+            })
+            self.assertEqual(r.status_code, 200)
+
+        logs_resp = self.client.get('/api/settings/waha/logs', headers={'Authorization': f'Bearer {admin_tok}'})
+        self.assertEqual(logs_resp.status_code, 200)
+        logs = json.loads(logs_resp.data)
+        self.assertTrue(any(l['action'] == 'WAHA_SKIPPED' for l in logs))
+
+    def test_flexible_supervisor_assignment_and_execution(self):
+        """Supervisors can be assigned to execute tasks AND assigned as the supervising manager."""
+        admin_tok = json.loads(self.client.post('/api/auth/login', json={'username': 'Admin', 'password': 'Admin2026'}).data)['token']
+        sup_tok = json.loads(self.client.post('/api/auth/login', json={'username': 'supervisor1', 'password': 'password'}).data)['token']
+
+        # Supervisor can list users to populate assignee/supervisor dropdowns
+        users_resp = self.client.get('/api/users', headers={'Authorization': f'Bearer {sup_tok}'})
+        self.assertEqual(users_resp.status_code, 200)
+
+        # Coordinator assigns a task TO supervisor1 (id=2) to execute, with Admin (id=1) as supervisor
+        r = self.client.post('/api/tasks', headers={'Authorization': f'Bearer {admin_tok}'}, json={
+            'node_id': 6, 'protocol_id': 1, 'worker_id': 2, 'supervisor_id': 1
+        })
+        self.assertEqual(r.status_code, 200)
+
+        tasks = json.loads(self.client.get('/api/tasks', headers={'Authorization': f'Bearer {sup_tok}'}).data)
+        sup_task = next(t for t in tasks if t['worker_id'] == 2)
+        self.assertEqual(sup_task['supervisor_id'], 1)
+        tid = sup_task['id']
+
+        # Supervisor executes the assigned task: accept -> start -> submit
+        self.assertEqual(
+            self.client.post(f'/api/tasks/{tid}/status', headers={'Authorization': f'Bearer {sup_tok}'}, json={'status': 'accepted'}).status_code,
+            200
+        )
+        self.assertEqual(
+            self.client.post(f'/api/tasks/{tid}/status', headers={'Authorization': f'Bearer {sup_tok}'}, json={'status': 'in_progress'}).status_code,
+            200
+        )
+        self.assertEqual(
+            self.client.post(f'/api/tasks/{tid}/submit', headers={'Authorization': f'Bearer {sup_tok}'}, json={'notes': 'Completed by supervisor'}).status_code,
+            200
+        )
+
 if __name__ == '__main__':
     unittest.main()

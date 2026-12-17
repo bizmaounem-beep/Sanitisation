@@ -572,9 +572,9 @@ def auth_reset_password():
     return jsonify({'message': 'Password reset successfully!'})
 
 
-# --- User Management API (Coordinator Only) ---
+# --- User Management API (Coordinator for writes; Supervisor can read active directory for task assignment) ---
 @app.route('/api/users', methods=['GET', 'POST'])
-@login_required(['coordinator'])
+@login_required(['coordinator', 'supervisor'])
 def users_list_create():
     db = get_db()
     current_user = get_current_user()
@@ -583,7 +583,9 @@ def users_list_create():
         rows = db.execute("SELECT id, username, name, role, phone, is_approved, is_active, profile_image, reset_requested, created_at FROM users").fetchall()
         return jsonify([dict(r) for r in rows])
         
-    # POST
+    # POST (Coordinator only)
+    if current_user['role'] != 'coordinator':
+        return jsonify({'message': 'Forbidden. Only coordinators can create users.'}), 403
     data = request.json or {}
     username = data.get('username')
     password = data.get('password')
@@ -1058,6 +1060,13 @@ def inventory_update_delete(item_id):
     db.commit()
     return jsonify({'message': 'Inventory item removed successfully'})
 
+def _waha_log_callback(actor_id, actor_username, actor_role, event_label):
+    def _cb(phone, ok, detail):
+        action = 'WAHA_SENT' if ok else 'WAHA_FAILED'
+        log_audit(actor_id, actor_username, actor_role, action, f"[{event_label}] {detail}")
+    return _cb
+
+
 def _notify_low_stock_if_needed(db, item_ids):
     """Send WAHA low-stock alerts to coordinators/supervisors for items at or below threshold."""
     if not item_ids:
@@ -1075,12 +1084,62 @@ def _notify_low_stock_if_needed(db, item_ids):
     recipients = db.execute(
         "SELECT phone, language FROM users WHERE role IN ('coordinator', 'supervisor') AND is_active = 1 AND phone IS NOT NULL AND phone != ''"
     ).fetchall()
+    tpl = settings.get('waha_tpl_low_stock', '')
     messages = []
     for item in low_items:
         for r in recipients:
-            msg = build_low_stock_msg(r['language'] or 'en', item['name'], item['stock'], item['min_stock'], item['unit'])
+            msg = build_low_stock_msg(r['language'] or 'en', item['name'], item['stock'], item['min_stock'], item['unit'], custom_template=tpl)
             messages.append((r['phone'], msg))
-    dispatch_whatsapp_messages(settings, messages)
+    dispatch_whatsapp_messages(settings, messages, on_result=_waha_log_callback(None, 'system', 'system', 'LOW_STOCK'))
+
+
+def _notify_task_assignment(db, current_user, task_id, protocol_id, node_id, worker_id, supervisor_id, notify_supervisor=False):
+    """Send WAHA WhatsApp assignment notifications to the assigned executor (and assigned supervisor if requested)."""
+    settings = load_waha_settings(db)
+    if settings.get('waha_enabled') != '1' or settings.get('waha_notify_assigned') != '1':
+        return
+
+    proto_row = db.execute("SELECT name, name_fr, name_ar FROM protocols WHERE id = ?", (protocol_id,)).fetchone()
+    node_row = db.execute("SELECT name FROM facility_nodes WHERE id = ?", (node_id,)).fetchone()
+    worker_row = db.execute("SELECT name, phone, language FROM users WHERE id = ?", (worker_id,)).fetchone()
+    sup_row = db.execute("SELECT name, phone, language FROM users WHERE id = ?", (supervisor_id,)).fetchone()
+
+    n_name = node_row['name'] if node_row else f'Node #{node_id}'
+    w_name = worker_row['name'] if worker_row else f'User #{worker_id}'
+    s_name = sup_row['name'] if sup_row else current_user['name']
+    tpl = settings.get('waha_tpl_assigned', '')
+
+    def _proto_for(lang):
+        if not proto_row:
+            return f'Protocol #{protocol_id}'
+        if lang == 'fr' and proto_row['name_fr']:
+            return proto_row['name_fr']
+        if lang == 'ar' and proto_row['name_ar']:
+            return proto_row['name_ar']
+        return proto_row['name']
+
+    messages = []
+    if worker_row and worker_row['phone']:
+        lang = worker_row['language'] or 'en'
+        msg = build_task_assigned_msg(lang, task_id, _proto_for(lang), n_name, s_name, worker_name=w_name, custom_template=tpl)
+        messages.append((worker_row['phone'], msg))
+    else:
+        log_audit(current_user['id'], current_user['username'], current_user['role'], 'WAHA_SKIPPED',
+                  f"[TASK_ASSIGNED #{task_id}] Assignee {w_name} has no WhatsApp phone number configured")
+        db.commit()
+
+    if notify_supervisor and sup_row and str(supervisor_id) != str(worker_id) and str(supervisor_id) != str(current_user['id']):
+        if sup_row['phone']:
+            lang = sup_row['language'] or 'en'
+            msg = build_task_assigned_msg(lang, task_id, _proto_for(lang), n_name, s_name, worker_name=w_name, custom_template=tpl)
+            messages.append((sup_row['phone'], msg))
+
+    if messages:
+        dispatch_whatsapp_messages(
+            settings,
+            messages,
+            on_result=_waha_log_callback(current_user['id'], current_user['username'], current_user['role'], f'TASK_ASSIGNED #{task_id}')
+        )
 
 
 @app.route('/api/inventory/<int:item_id>/adjust', methods=['POST'])
@@ -1213,6 +1272,7 @@ def tasks_list_create():
     data = request.json or {}
     protocol_id = data.get('protocol_id')
     worker_id = data.get('worker_id')
+    supervisor_id = data.get('supervisor_id') or current_user['id']
     node_id = data.get('node_id')
     photo_location_b64 = data.get('photo_location')
     
@@ -1223,26 +1283,13 @@ def tasks_list_create():
     
     cursor = db.execute(
         "INSERT INTO tasks (protocol_id, worker_id, supervisor_id, node_id, status, photo_location) VALUES (?, ?, ?, ?, 'assigned', ?)",
-        (protocol_id, worker_id, current_user['id'], node_id, fn_location)
+        (protocol_id, worker_id, supervisor_id, node_id, fn_location)
     )
     new_task_id = cursor.lastrowid
-    log_audit(current_user['id'], current_user['username'], current_user['role'], 'CREATE_TASK', f"Assigned protocol {protocol_id} on node {node_id} to worker {worker_id}")
+    log_audit(current_user['id'], current_user['username'], current_user['role'], 'CREATE_TASK', f"Assigned protocol {protocol_id} on node {node_id} to user {worker_id} (supervisor {supervisor_id})")
     db.commit()
 
-    # WAHA notification: Task assigned to worker
-    settings = load_waha_settings(db)
-    if settings.get('waha_enabled') == '1' and settings.get('waha_notify_assigned') == '1':
-        worker_row = db.execute("SELECT phone, language FROM users WHERE id = ?", (worker_id,)).fetchone()
-        if worker_row and worker_row['phone']:
-            proto_row = db.execute("SELECT name, name_fr, name_ar FROM protocols WHERE id = ?", (protocol_id,)).fetchone()
-            node_row = db.execute("SELECT name FROM facility_nodes WHERE id = ?", (node_id,)).fetchone()
-            lang = worker_row['language'] or 'en'
-            p_name = (proto_row['name_fr'] if lang == 'fr' and proto_row and proto_row['name_fr']
-                      else proto_row['name_ar'] if lang == 'ar' and proto_row and proto_row['name_ar']
-                      else (proto_row['name'] if proto_row else f'Protocol #{protocol_id}'))
-            n_name = node_row['name'] if node_row else f'Node #{node_id}'
-            msg = build_task_assigned_msg(lang, new_task_id, p_name, n_name, current_user['name'])
-            dispatch_whatsapp_messages(settings, [(worker_row['phone'], msg)])
+    _notify_task_assignment(db, current_user, new_task_id, protocol_id, node_id, worker_id, supervisor_id, notify_supervisor=True)
 
     return jsonify({'message': 'Task created and assigned successfully'})
 
@@ -1268,6 +1315,7 @@ def task_edit_delete(task_id):
     data = request.json or {}
     protocol_id = data.get('protocol_id')
     worker_id = data.get('worker_id')
+    supervisor_id = data.get('supervisor_id') or task['supervisor_id']
     node_id = data.get('node_id')
     status = data.get('status')
     notes = data.get('notes')
@@ -1288,16 +1336,23 @@ def task_edit_delete(task_id):
     elif 'photo_location' in data and data['photo_location'] is None:
         final_photo_location = None
         
+    assignee_changed = str(worker_id) != str(task['worker_id'])
+    supervisor_changed = str(supervisor_id) != str(task['supervisor_id'])
+
     db.execute(
-        "UPDATE tasks SET protocol_id = ?, worker_id = ?, node_id = ?, status = ?, notes = ?, photo_location = ? WHERE id = ?",
-        (protocol_id, worker_id, node_id, status or task['status'], notes or task['notes'], final_photo_location, task_id)
+        "UPDATE tasks SET protocol_id = ?, worker_id = ?, supervisor_id = ?, node_id = ?, status = ?, notes = ?, photo_location = ? WHERE id = ?",
+        (protocol_id, worker_id, supervisor_id, node_id, status or task['status'], notes or task['notes'], final_photo_location, task_id)
     )
     log_audit(current_user['id'], current_user['username'], current_user['role'], 'EDIT_TASK', f"Edited task {task_id}")
     db.commit()
+
+    if assignee_changed or supervisor_changed:
+        _notify_task_assignment(db, current_user, task_id, protocol_id, node_id, worker_id, supervisor_id, notify_supervisor=supervisor_changed)
+
     return jsonify({'message': 'Task updated successfully'})
 
 @app.route('/api/tasks/<int:task_id>/status', methods=['POST'])
-@login_required(['worker'])
+@login_required(['worker', 'supervisor', 'coordinator'])
 def task_status_update(task_id):
     db = get_db()
     current_user = get_current_user()
@@ -1330,7 +1385,7 @@ def task_status_update(task_id):
 # save_base64_image is now imported from utils.image_utils (with security validation)
 
 @app.route('/api/tasks/<int:task_id>/submit', methods=['POST'])
-@login_required(['worker'])
+@login_required(['worker', 'supervisor', 'coordinator'])
 def task_submit(task_id):
     db = get_db()
     current_user = get_current_user()
@@ -1383,7 +1438,10 @@ def task_submit(task_id):
     if settings.get('waha_enabled') == '1' and settings.get('waha_notify_submitted') == '1':
         proto_row = db.execute("SELECT name, name_fr, name_ar FROM protocols WHERE id = ?", (task['protocol_id'],)).fetchone()
         node_row = db.execute("SELECT name FROM facility_nodes WHERE id = ?", (task['node_id'],)).fetchone()
+        sup_row = db.execute("SELECT name FROM users WHERE id = ?", (task['supervisor_id'],)).fetchone()
         n_name = node_row['name'] if node_row else f"Node #{task['node_id']}"
+        s_name = sup_row['name'] if sup_row else ''
+        tpl = settings.get('waha_tpl_submitted', '')
         recipients = db.execute(
             "SELECT DISTINCT phone, language FROM users "
             "WHERE is_active = 1 AND phone IS NOT NULL AND phone != '' "
@@ -1396,8 +1454,12 @@ def task_submit(task_id):
             p_name = (proto_row['name_fr'] if lang == 'fr' and proto_row and proto_row['name_fr']
                       else proto_row['name_ar'] if lang == 'ar' and proto_row and proto_row['name_ar']
                       else (proto_row['name'] if proto_row else f"Protocol #{task['protocol_id']}"))
-            messages.append((r['phone'], build_task_submitted_msg(lang, task_id, p_name, n_name, current_user['name'])))
-        dispatch_whatsapp_messages(settings, messages)
+            messages.append((r['phone'], build_task_submitted_msg(lang, task_id, p_name, n_name, current_user['name'], supervisor_name=s_name, custom_template=tpl)))
+        dispatch_whatsapp_messages(
+            settings,
+            messages,
+            on_result=_waha_log_callback(current_user['id'], current_user['username'], current_user['role'], f'TASK_SUBMITTED #{task_id}')
+        )
 
     consumed_ids = [c['item_id'] for c in consumptions if float(c.get('quantity', 0)) > 0]
     _notify_low_stock_if_needed(db, consumed_ids)
@@ -1433,7 +1495,7 @@ def task_validate(task_id):
     # WAHA notification: Task approved or rejected -> worker
     settings = load_waha_settings(db)
     if settings.get('waha_enabled') == '1' and settings.get('waha_notify_validated') == '1':
-        worker_row = db.execute("SELECT phone, language FROM users WHERE id = ?", (task['worker_id'],)).fetchone()
+        worker_row = db.execute("SELECT name, phone, language FROM users WHERE id = ?", (task['worker_id'],)).fetchone()
         if worker_row and worker_row['phone']:
             proto_row = db.execute("SELECT name, name_fr, name_ar FROM protocols WHERE id = ?", (task['protocol_id'],)).fetchone()
             node_row = db.execute("SELECT name FROM facility_nodes WHERE id = ?", (task['node_id'],)).fetchone()
@@ -1442,8 +1504,17 @@ def task_validate(task_id):
                       else proto_row['name_ar'] if lang == 'ar' and proto_row and proto_row['name_ar']
                       else (proto_row['name'] if proto_row else f"Protocol #{task['protocol_id']}"))
             n_name = node_row['name'] if node_row else f"Node #{task['node_id']}"
-            msg = build_task_validated_msg(lang, task_id, p_name, n_name, bool(approved), rejection_reason)
-            dispatch_whatsapp_messages(settings, [(worker_row['phone'], msg)])
+            msg = build_task_validated_msg(
+                lang, task_id, p_name, n_name, bool(approved), rejection_reason,
+                worker_name=worker_row['name'],
+                custom_approved_template=settings.get('waha_tpl_validated_approved', ''),
+                custom_rejected_template=settings.get('waha_tpl_validated_rejected', ''),
+            )
+            dispatch_whatsapp_messages(
+                settings,
+                [(worker_row['phone'], msg)],
+                on_result=_waha_log_callback(current_user['id'], current_user['username'], current_user['role'], f'TASK_VALIDATED #{task_id}')
+            )
 
     return jsonify({'message': 'Task approved successfully' if approved else 'Task rejected and returned to worker'})
 
@@ -1690,6 +1761,25 @@ def export_tasks_excel():
     return send_workbook(wb, f"Sanitation_Tasks_{timestamp}.xlsx")
 
 
+def _serialize_waha_settings(s: dict) -> dict:
+    return {
+        'waha_enabled': s['waha_enabled'] == '1',
+        'waha_url': s['waha_url'],
+        'waha_session': s['waha_session'],
+        'waha_default_country_code': s.get('waha_default_country_code', '212'),
+        'has_api_key': bool(s['waha_api_key']),
+        'waha_notify_assigned': s['waha_notify_assigned'] == '1',
+        'waha_notify_submitted': s['waha_notify_submitted'] == '1',
+        'waha_notify_validated': s['waha_notify_validated'] == '1',
+        'waha_notify_low_stock': s['waha_notify_low_stock'] == '1',
+        'waha_tpl_assigned': s.get('waha_tpl_assigned', ''),
+        'waha_tpl_submitted': s.get('waha_tpl_submitted', ''),
+        'waha_tpl_validated_approved': s.get('waha_tpl_validated_approved', ''),
+        'waha_tpl_validated_rejected': s.get('waha_tpl_validated_rejected', ''),
+        'waha_tpl_low_stock': s.get('waha_tpl_low_stock', ''),
+    }
+
+
 @app.route('/api/settings/waha', methods=['GET', 'PUT'])
 @login_required(['coordinator'])
 def waha_settings_api():
@@ -1697,29 +1787,24 @@ def waha_settings_api():
     current_user = get_current_user()
 
     if request.method == 'GET':
-        s = load_waha_settings(db)
-        return jsonify({
-            'waha_enabled': s['waha_enabled'] == '1',
-            'waha_url': s['waha_url'],
-            'waha_session': s['waha_session'],
-            'has_api_key': bool(s['waha_api_key']),
-            'waha_notify_assigned': s['waha_notify_assigned'] == '1',
-            'waha_notify_submitted': s['waha_notify_submitted'] == '1',
-            'waha_notify_validated': s['waha_notify_validated'] == '1',
-            'waha_notify_low_stock': s['waha_notify_low_stock'] == '1',
-        })
+        return jsonify(_serialize_waha_settings(load_waha_settings(db)))
 
     data = request.json or {}
     updates = {
         'waha_enabled': bool(data.get('waha_enabled', False)),
         'waha_url': (data.get('waha_url') or 'http://localhost:3000').strip(),
         'waha_session': (data.get('waha_session') or 'default').strip(),
+        'waha_default_country_code': (data.get('waha_default_country_code') or '').strip(),
         'waha_notify_assigned': bool(data.get('waha_notify_assigned', True)),
         'waha_notify_submitted': bool(data.get('waha_notify_submitted', True)),
         'waha_notify_validated': bool(data.get('waha_notify_validated', True)),
         'waha_notify_low_stock': bool(data.get('waha_notify_low_stock', True)),
+        'waha_tpl_assigned': data.get('waha_tpl_assigned', ''),
+        'waha_tpl_submitted': data.get('waha_tpl_submitted', ''),
+        'waha_tpl_validated_approved': data.get('waha_tpl_validated_approved', ''),
+        'waha_tpl_validated_rejected': data.get('waha_tpl_validated_rejected', ''),
+        'waha_tpl_low_stock': data.get('waha_tpl_low_stock', ''),
     }
-    # Only overwrite API key if provided (empty string keeps existing unless clear_api_key is set)
     if data.get('clear_api_key'):
         updates['waha_api_key'] = ''
     elif data.get('waha_api_key'):
@@ -1728,17 +1813,21 @@ def waha_settings_api():
     saved = save_waha_settings(db, updates)
     log_audit(current_user['id'], current_user['username'], current_user['role'], 'UPDATE_WAHA_SETTINGS', f"Updated WAHA WhatsApp settings (enabled={saved['waha_enabled'] == '1'})")
     db.commit()
-    return jsonify({
-        'message': 'WAHA settings saved successfully',
-        'waha_enabled': saved['waha_enabled'] == '1',
-        'waha_url': saved['waha_url'],
-        'waha_session': saved['waha_session'],
-        'has_api_key': bool(saved['waha_api_key']),
-        'waha_notify_assigned': saved['waha_notify_assigned'] == '1',
-        'waha_notify_submitted': saved['waha_notify_submitted'] == '1',
-        'waha_notify_validated': saved['waha_notify_validated'] == '1',
-        'waha_notify_low_stock': saved['waha_notify_low_stock'] == '1',
-    })
+    res = _serialize_waha_settings(saved)
+    res['message'] = 'WAHA settings saved successfully'
+    return jsonify(res)
+
+
+@app.route('/api/settings/waha/logs', methods=['GET'])
+@login_required(['coordinator'])
+def waha_delivery_logs_api():
+    db = get_db()
+    rows = db.execute(
+        "SELECT id, created_at, username, action, details FROM audit_logs "
+        "WHERE action LIKE 'WAHA_%' OR action = 'TEST_WAHA_MESSAGE' "
+        "ORDER BY id DESC LIMIT 20"
+    ).fetchall()
+    return jsonify([dict(r) for r in rows])
 
 
 @app.route('/api/settings/waha/status', methods=['GET'])

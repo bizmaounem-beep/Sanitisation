@@ -257,7 +257,19 @@ const i18n = {
             waha_btn_load_qr: "Show QR Code",
             waha_recipients_title: "Team WhatsApp Numbers",
             waha_recipients_desc: "Users need a WhatsApp phone number (with country code) to receive notifications.",
-            waha_missing_phone: "No phone set"
+            waha_missing_phone: "No phone set",
+            assigned_supervisor: "Assigned Supervisor",
+            waha_country_code_label: "Default Country Code",
+            waha_templates_title: "Custom Message Templates",
+            waha_templates_desc: "Leave any template blank to use the default message. Available placeholders: {task_id}, {protocol}, {machine}, {worker}, {supervisor}, {reason}, {item}, {stock}, {min_stock}, {unit}",
+            waha_tpl_assigned: "Task Assigned Message",
+            waha_tpl_submitted: "Task Submitted for Validation Message",
+            waha_tpl_approved: "Task Approved Message",
+            waha_tpl_rejected: "Task Rejected Message",
+            waha_tpl_low_stock: "Low Stock Alert Message",
+            waha_btn_reset_templates: "Reset to Defaults",
+            waha_logs_title: "Recent WhatsApp Delivery Log",
+            waha_btn_refresh_logs: "Refresh Log"
         },
         fr: {
             app_title: "Système de Gestion de l'Assainissement",
@@ -501,7 +513,19 @@ const i18n = {
             waha_btn_load_qr: "Afficher le code QR",
             waha_recipients_title: "Numéros WhatsApp de l'équipe",
             waha_recipients_desc: "Les utilisateurs doivent avoir un numéro WhatsApp (avec indicatif pays) pour recevoir les alertes.",
-            waha_missing_phone: "Aucun numéro"
+            waha_missing_phone: "Aucun numéro",
+            assigned_supervisor: "Superviseur assigné",
+            waha_country_code_label: "Indicatif pays par défaut",
+            waha_templates_title: "Modèles de messages personnalisés",
+            waha_templates_desc: "Laissez un champ vide pour utiliser le message par défaut. Variables : {task_id}, {protocol}, {machine}, {worker}, {supervisor}, {reason}, {item}, {stock}, {min_stock}, {unit}",
+            waha_tpl_assigned: "Message d'attribution de tâche",
+            waha_tpl_submitted: "Message de soumission pour validation",
+            waha_tpl_approved: "Message d'approbation",
+            waha_tpl_rejected: "Message de rejet",
+            waha_tpl_low_stock: "Message d'alerte de stock bas",
+            waha_btn_reset_templates: "Réinitialiser par défaut",
+            waha_logs_title: "Journal récent des envois WhatsApp",
+            waha_btn_refresh_logs: "Actualiser le journal"
         },
         ar: {
             app_title: "نظام إدارة عمليات التعقيم والنظافة",
@@ -745,7 +769,19 @@ const i18n = {
             waha_btn_load_qr: "عرض رمز QR",
             waha_recipients_title: "أرقام واتساب للفريق",
             waha_recipients_desc: "يحتاج المستخدمون إلى رقم واتساب (مع رمز الدولة) لاستلام الإشعارات.",
-            waha_missing_phone: "لا يوجد رقم"
+            waha_missing_phone: "لا يوجد رقم",
+            assigned_supervisor: "المشرف المسؤول",
+            waha_country_code_label: "رمز الدولة الافتراضي",
+            waha_templates_title: "قوالب الرسائل المخصصة",
+            waha_templates_desc: "اترك أي قالب فارغاً لاستخدام الرسالة الافتراضية. المتغيرات المتاحة: {task_id}, {protocol}, {machine}, {worker}, {supervisor}, {reason}, {item}, {stock}, {min_stock}, {unit}",
+            waha_tpl_assigned: "رسالة تعيين المهمة",
+            waha_tpl_submitted: "رسالة إرسال المهمة للتحقق",
+            waha_tpl_approved: "رسالة اعتماد المهمة",
+            waha_tpl_rejected: "رسالة رفض المهمة",
+            waha_tpl_low_stock: "رسالة تنبيه نقص المخزون",
+            waha_btn_reset_templates: "استعادة الافتراضي",
+            waha_logs_title: "سجل إرسال واتساب الأخير",
+            waha_btn_refresh_logs: "تحديث السجل"
         }
     },
     

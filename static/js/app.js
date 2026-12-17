@@ -2746,8 +2746,12 @@ const App = {
                             <select id="task-protocol" class="form-control" required></select>
                         </div>
                         <div class="form-group">
-                            <label data-i18n="assignee">Worker</label>
+                            <label data-i18n="assignee">Assignee (Worker / Supervisor)</label>
                             <select id="task-worker" class="form-control" required></select>
+                        </div>
+                        <div class="form-group">
+                            <label data-i18n="assigned_supervisor">Assigned Supervisor</label>
+                            <select id="task-supervisor" class="form-control" required></select>
                         </div>
                         <div class="form-group">
                             <label>Location Image (Optional photo to guide worker)</label>
@@ -2923,8 +2927,12 @@ const App = {
                             <select id="edit-task-protocol" class="form-control" required></select>
                         </div>
                         <div class="form-group">
-                            <label data-i18n="assignee">Worker</label>
+                            <label data-i18n="assignee">Assignee (Worker / Supervisor)</label>
                             <select id="edit-task-worker" class="form-control" required></select>
+                        </div>
+                        <div class="form-group">
+                            <label data-i18n="assigned_supervisor">Assigned Supervisor</label>
+                            <select id="edit-task-supervisor" class="form-control" required></select>
                         </div>
                         <div class="form-group">
                             <label data-i18n="status">Status</label>
@@ -3025,9 +3033,16 @@ const App = {
                 protoSelect.innerHTML = protocols.map(p => `<option value="${p.id}">${p.name}</option>`).join('');
 
                 const users = await API.getUsers();
-                const workers = users.filter(u => u.role === 'worker' && u.is_active);
+                const assignees = users.filter(u => ['worker', 'supervisor', 'coordinator'].includes(u.role) && u.is_active);
                 const workerSelect = document.getElementById('task-worker');
-                workerSelect.innerHTML = workers.map(w => `<option value="${w.id}">${w.name}</option>`).join('');
+                workerSelect.innerHTML = assignees.map(w => `<option value="${w.id}">${this.escapeHTML(w.name)} (${this.escapeHTML(i18n.t(w.role))})</option>`).join('');
+
+                const supervisors = users.filter(u => ['supervisor', 'coordinator'].includes(u.role) && u.is_active);
+                const supSelect = document.getElementById('task-supervisor');
+                if (supSelect) {
+                    supSelect.innerHTML = supervisors.map(s => `<option value="${s.id}">${this.escapeHTML(s.name)} (${this.escapeHTML(i18n.t(s.role))})</option>`).join('');
+                    supSelect.value = this.state.currentUser.id;
+                }
             }
 
             // Render actual task list
@@ -3123,7 +3138,7 @@ const App = {
                                 </div>
                             ` : ''}
                             
-                            <div style="display:flex; justify-content:flex-end; margin-top:16px;">
+                            <div style="display:flex; justify-content:flex-end; flex-wrap:wrap; gap:6px; margin-top:16px;">
                                 ${actionButtonsHTML}
                             </div>
                         </div>
@@ -3153,8 +3168,27 @@ const App = {
                 listContainer.innerHTML = tasks.map(t => {
                     let actionButtonsHTML = '';
 
+                    // If this task is assigned to the current supervisor/coordinator to execute, show execution controls
+                    if (t.worker_id === this.state.currentUser.id) {
+                        if (t.status === 'assigned') {
+                            actionButtonsHTML += `<button class="btn btn-secondary btn-sm" onclick="App.openTaskProtocolModal(${t.id})">${Icons.protocols(14)} View Protocol</button> `;
+                            actionButtonsHTML += `<button class="btn btn-info btn-sm" onclick="App.updateTaskStatus(${t.id}, 'accepted')" data-i18n="btn_accept">Accept</button>`;
+                        } else if (t.status === 'accepted') {
+                            actionButtonsHTML += `<button class="btn btn-secondary btn-sm" onclick="App.openTaskProtocolModal(${t.id})">${Icons.protocols(14)} View Protocol</button> `;
+                            actionButtonsHTML += `<button class="btn btn-primary btn-sm" onclick="App.openTaskStartModal(${t.id})" data-i18n="btn_start">Start</button>`;
+                        } else if (t.status === 'in_progress') {
+                            actionButtonsHTML += `<button class="btn btn-secondary btn-sm" onclick="App.openTaskProtocolModal(${t.id})">${Icons.protocols(14)} View Protocol</button> `;
+                            actionButtonsHTML += `<button class="btn btn-secondary btn-sm" onclick="App.updateTaskStatus(${t.id}, 'accepted')" data-i18n="btn_pause">Pause</button> `;
+                            actionButtonsHTML += `<button class="btn btn-success btn-sm" onclick="App.openTaskCompletionModal(${t.id})" data-i18n="btn_complete">Complete</button>`;
+                        } else if (t.status === 'rejected') {
+                            actionButtonsHTML += `<button class="btn btn-secondary btn-sm" onclick="App.openTaskProtocolModal(${t.id})">${Icons.protocols(14)} View Protocol</button> `;
+                            actionButtonsHTML += `<button class="btn btn-info btn-sm" onclick="App.updateTaskStatus(${t.id}, 'accepted')" data-i18n="btn_accept">Accept</button>`;
+                        }
+                    }
+
                     if ((role === 'validator' || role === 'coordinator' || role === 'supervisor') && t.status === 'pending_validation') {
-                        actionButtonsHTML = `<button class="btn btn-success" style="padding:6px 12px; font-size:12px;" onclick="App.openTaskValidationModal(${t.id})" data-i18n="btn_audit_validation">Audit Validation</button>`;
+                        const space = actionButtonsHTML ? ' ' : '';
+                        actionButtonsHTML += `${space}<button class="btn btn-success" style="padding:6px 12px; font-size:12px;" onclick="App.openTaskValidationModal(${t.id})" data-i18n="btn_audit_validation">Audit Validation</button>`;
                     }
 
                     if ((role === 'coordinator' || role === 'supervisor') && ['completed', 'pending_validation', 'rejected'].includes(t.status)) {
@@ -3206,7 +3240,7 @@ const App = {
                                 </div>
                             ` : ''}
                             
-                            <div style="display:flex; justify-content:flex-end; margin-top:16px;">
+                            <div style="display:flex; justify-content:flex-end; flex-wrap:wrap; gap:6px; margin-top:16px;">
                                 ${actionButtonsHTML}
                             </div>
                         </div>
@@ -3225,10 +3259,11 @@ const App = {
         const node_id = document.getElementById('task-node').value;
         const protocol_id = document.getElementById('task-protocol').value;
         const worker_id = document.getElementById('task-worker').value;
+        const supervisor_id = document.getElementById('task-supervisor')?.value || this.state.currentUser.id;
         const photo_location = document.getElementById('task-location-data') ? document.getElementById('task-location-data').value : '';
 
         try {
-            await API.createTask({ node_id, protocol_id, worker_id, photo_location });
+            await API.createTask({ node_id, protocol_id, worker_id, supervisor_id, photo_location });
             this.showToast("Sanitation task created and assigned successfully");
             const panel = document.getElementById('add-task-panel');
             if (panel) {
@@ -3317,12 +3352,19 @@ const App = {
         protoSelect.innerHTML = protocols.map(p => `<option value="${p.id}">${p.name}</option>`).join('');
         protoSelect.value = task.protocol_id;
 
-        // Populate worker selector list
+        // Populate assignee (worker / supervisor / coordinator) and supervisor selectors
         const users = await API.getUsers();
-        const workers = users.filter(u => u.role === 'worker' && u.is_active);
+        const assignees = users.filter(u => ['worker', 'supervisor', 'coordinator'].includes(u.role) && u.is_active);
         const workerSelect = document.getElementById('edit-task-worker');
-        workerSelect.innerHTML = workers.map(w => `<option value="${w.id}">${w.name}</option>`).join('');
+        workerSelect.innerHTML = assignees.map(w => `<option value="${w.id}">${this.escapeHTML(w.name)} (${this.escapeHTML(i18n.t(w.role))})</option>`).join('');
         workerSelect.value = task.worker_id;
+
+        const supervisors = users.filter(u => ['supervisor', 'coordinator'].includes(u.role) && u.is_active);
+        const supSelect = document.getElementById('edit-task-supervisor');
+        if (supSelect) {
+            supSelect.innerHTML = supervisors.map(s => `<option value="${s.id}">${this.escapeHTML(s.name)} (${this.escapeHTML(i18n.t(s.role))})</option>`).join('');
+            supSelect.value = task.supervisor_id || this.state.currentUser.id;
+        }
 
         // Populate status
         document.getElementById('edit-task-status').value = task.status;
@@ -3356,11 +3398,12 @@ const App = {
         const node_id = document.getElementById('edit-task-node').value;
         const protocol_id = document.getElementById('edit-task-protocol').value;
         const worker_id = document.getElementById('edit-task-worker').value;
+        const supervisor_id = document.getElementById('edit-task-supervisor')?.value;
         const status = document.getElementById('edit-task-status').value;
         const photo_location = document.getElementById('edit-task-location-data').value;
 
         try {
-            await API.updateTask(taskId, { node_id, protocol_id, worker_id, status, photo_location });
+            await API.updateTask(taskId, { node_id, protocol_id, worker_id, supervisor_id, status, photo_location });
             this.showToast("Sanitation task updated successfully");
             this.closeEditTaskModal();
             this.loadTasksViewDataAndRender();
@@ -3934,9 +3977,15 @@ const App = {
                                 <input type="text" id="waha-session" class="form-control" dir="ltr" placeholder="default" required>
                             </div>
                         </div>
-                        <div class="form-group" style="margin-bottom:12px;">
-                            <label data-i18n="waha_api_key_label">API Key (optional)</label>
-                            <input type="password" id="waha-api-key" class="form-control" dir="ltr" placeholder="Optional WAHA X-Api-Key">
+                        <div class="grid-2" style="gap:12px;">
+                            <div class="form-group" style="margin-bottom:12px;">
+                                <label data-i18n="waha_api_key_label">API Key (optional)</label>
+                                <input type="password" id="waha-api-key" class="form-control" dir="ltr" placeholder="Optional WAHA X-Api-Key">
+                            </div>
+                            <div class="form-group" style="margin-bottom:12px;">
+                                <label data-i18n="waha_country_code_label">Default Country Code</label>
+                                <input type="text" id="waha-country-code" class="form-control" dir="ltr" placeholder="212">
+                            </div>
                         </div>
                         <div class="form-group" style="margin-bottom:16px;">
                             <label data-i18n="waha_events_label">Notification Events</label>
@@ -3978,6 +4027,42 @@ const App = {
                 </div>
             </div>
 
+            <!-- Custom Message Templates -->
+            <div class="glass-panel mt-24">
+                <div class="flex-between" style="margin-bottom:12px; flex-wrap:wrap; gap:8px;">
+                    <div>
+                        <h3 data-i18n="waha_templates_title">Custom Message Templates</h3>
+                        <p data-i18n="waha_templates_desc" style="color:var(--text-secondary); font-size:12px; margin-top:4px;">Leave any template blank to use the default message. Available placeholders: {task_id}, {protocol}, {machine}, {worker}, {supervisor}, {reason}, {item}, {stock}, {min_stock}, {unit}</p>
+                    </div>
+                    <div style="display:flex; gap:8px;">
+                        <button type="button" class="btn btn-secondary btn-sm" onclick="App.clearWahaTemplates()" data-i18n="waha_btn_reset_templates">Reset to Defaults</button>
+                        <button type="button" class="btn btn-primary btn-sm" onclick="document.getElementById('waha-settings-form').requestSubmit()" data-i18n="waha_btn_save">Save WAHA Settings</button>
+                    </div>
+                </div>
+                <div class="grid-2" style="gap:14px;">
+                    <div class="form-group" style="margin-bottom:0;">
+                        <label data-i18n="waha_tpl_assigned">Task Assigned Message</label>
+                        <textarea id="waha-tpl-assigned" class="form-control" rows="3" placeholder="New Sanitation Task #{task_id}&#10;Protocol: {protocol}&#10;Location: {machine}&#10;Assigned by: {supervisor}"></textarea>
+                    </div>
+                    <div class="form-group" style="margin-bottom:0;">
+                        <label data-i18n="waha_tpl_submitted">Task Submitted for Validation Message</label>
+                        <textarea id="waha-tpl-submitted" class="form-control" rows="3" placeholder="Task Ready for Validation #{task_id}&#10;Protocol: {protocol}&#10;Location: {machine}&#10;Worker: {worker}"></textarea>
+                    </div>
+                    <div class="form-group" style="margin-bottom:0;">
+                        <label data-i18n="waha_tpl_approved">Task Approved Message</label>
+                        <textarea id="waha-tpl-approved" class="form-control" rows="3" placeholder="Task #{task_id} Approved&#10;Protocol: {protocol}&#10;Location: {machine}"></textarea>
+                    </div>
+                    <div class="form-group" style="margin-bottom:0;">
+                        <label data-i18n="waha_tpl_rejected">Task Rejected Message</label>
+                        <textarea id="waha-tpl-rejected" class="form-control" rows="3" placeholder="Task #{task_id} Rejected&#10;Protocol: {protocol}&#10;Location: {machine}&#10;Reason: {reason}"></textarea>
+                    </div>
+                    <div class="form-group" style="margin-bottom:0;">
+                        <label data-i18n="waha_tpl_low_stock">Low Stock Alert Message</label>
+                        <textarea id="waha-tpl-low-stock" class="form-control" rows="3" placeholder="Low Stock Alert&#10;Item: {item}&#10;Remaining: {stock} {unit} (min: {min_stock})"></textarea>
+                    </div>
+                </div>
+            </div>
+
             <!-- Team WhatsApp Phone Readiness -->
             <div class="glass-panel mt-24">
                 <div class="flex-between" style="margin-bottom:12px;">
@@ -4002,10 +4087,33 @@ const App = {
                     </table>
                 </div>
             </div>
+
+            <!-- Recent WhatsApp Delivery Log -->
+            <div class="glass-panel mt-24">
+                <div class="flex-between" style="margin-bottom:12px;">
+                    <h3 data-i18n="waha_logs_title">Recent WhatsApp Delivery Log</h3>
+                    <button type="button" class="btn btn-secondary btn-sm" onclick="App.loadWahaDeliveryLogs()" data-i18n="waha_btn_refresh_logs">Refresh Log</button>
+                </div>
+                <div class="table-container">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th data-i18n="created_at">Time</th>
+                                <th data-i18n="status">Status</th>
+                                <th data-i18n="audit_details">Details</th>
+                            </tr>
+                        </thead>
+                        <tbody id="waha-logs-tbody">
+                            <tr><td colspan="3" style="text-align:center; color:var(--text-muted);">Loading...</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
         `;
 
         await this.loadWahaSettingsIntoUI();
         await this.loadWahaRecipientsTable();
+        await this.loadWahaDeliveryLogs();
         i18n.translateDOM();
     },
 
@@ -4068,6 +4176,7 @@ const App = {
             setChk('waha-enabled', s.waha_enabled);
             setVal('waha-url', s.waha_url || 'http://localhost:3000');
             setVal('waha-session', s.waha_session || 'default');
+            setVal('waha-country-code', s.waha_default_country_code || '212');
             const keyEl = document.getElementById('waha-api-key');
             if (keyEl) {
                 keyEl.value = '';
@@ -4077,6 +4186,11 @@ const App = {
             setChk('waha-ev-submitted', s.waha_notify_submitted);
             setChk('waha-ev-validated', s.waha_notify_validated);
             setChk('waha-ev-low-stock', s.waha_notify_low_stock);
+            setVal('waha-tpl-assigned', s.waha_tpl_assigned || '');
+            setVal('waha-tpl-submitted', s.waha_tpl_submitted || '');
+            setVal('waha-tpl-approved', s.waha_tpl_validated_approved || '');
+            setVal('waha-tpl-rejected', s.waha_tpl_validated_rejected || '');
+            setVal('waha-tpl-low-stock', s.waha_tpl_low_stock || '');
             const testPhone = document.getElementById('waha-test-phone');
             if (testPhone && !testPhone.value && this.state.currentUser?.phone) {
                 testPhone.value = this.state.currentUser.phone;
@@ -4086,16 +4200,56 @@ const App = {
         }
     },
 
+    clearWahaTemplates() {
+        ['waha-tpl-assigned', 'waha-tpl-submitted', 'waha-tpl-approved', 'waha-tpl-rejected', 'waha-tpl-low-stock'].forEach(id => {
+            const el = document.getElementById(id);
+            if (el) el.value = '';
+        });
+        this.showToast('Templates cleared. Click Save WAHA Settings to apply defaults.', 'info');
+    },
+
+    async loadWahaDeliveryLogs() {
+        const tbody = document.getElementById('waha-logs-tbody');
+        if (!tbody) return;
+        try {
+            const logs = await API.getWahaLogs();
+            if (!logs || logs.length === 0) {
+                tbody.innerHTML = `<tr><td colspan="3" style="text-align:center; color:var(--text-muted);" data-i18n="no_data">No data available</td></tr>`;
+                return;
+            }
+            tbody.innerHTML = logs.map(l => {
+                const badgeClass = l.action === 'WAHA_SENT' || l.action === 'TEST_WAHA_MESSAGE'
+                    ? 'badge-active'
+                    : (l.action === 'WAHA_SKIPPED' ? 'badge-assigned' : 'badge-inactive');
+                return `
+                    <tr>
+                        <td class="mono-num" style="white-space:nowrap;">${this.escapeHTML(new Date(l.timestamp).toLocaleString(i18n.currentLang))}</td>
+                        <td><span class="status-badge ${badgeClass}">${this.escapeHTML(l.action)}</span></td>
+                        <td style="font-size:13px;"><bdi>${this.escapeHTML(l.details || '')}</bdi></td>
+                    </tr>
+                `;
+            }).join('');
+        } catch (err) {
+            tbody.innerHTML = `<tr><td colspan="3" class="text-danger">${this.escapeHTML(err.message)}</td></tr>`;
+        }
+    },
+
     async handleSaveWahaSettings(e) {
         e.preventDefault();
         const payload = {
             waha_enabled: document.getElementById('waha-enabled').checked,
             waha_url: document.getElementById('waha-url').value.trim(),
             waha_session: document.getElementById('waha-session').value.trim(),
+            waha_default_country_code: (document.getElementById('waha-country-code')?.value || '212').trim(),
             waha_notify_assigned: document.getElementById('waha-ev-assigned').checked,
             waha_notify_submitted: document.getElementById('waha-ev-submitted').checked,
             waha_notify_validated: document.getElementById('waha-ev-validated').checked,
             waha_notify_low_stock: document.getElementById('waha-ev-low-stock').checked,
+            waha_tpl_assigned: document.getElementById('waha-tpl-assigned')?.value || '',
+            waha_tpl_submitted: document.getElementById('waha-tpl-submitted')?.value || '',
+            waha_tpl_validated_approved: document.getElementById('waha-tpl-approved')?.value || '',
+            waha_tpl_validated_rejected: document.getElementById('waha-tpl-rejected')?.value || '',
+            waha_tpl_low_stock: document.getElementById('waha-tpl-low-stock')?.value || '',
         };
         const apiKey = document.getElementById('waha-api-key').value.trim();
         if (apiKey) payload.waha_api_key = apiKey;
@@ -4137,8 +4291,10 @@ const App = {
         try {
             const res = await API.sendWahaTest(phone);
             this.showToast(res.message || 'Test message sent', 'success');
+            await this.loadWahaDeliveryLogs();
         } catch (err) {
             this.showToast(err.message, 'error');
+            await this.loadWahaDeliveryLogs();
         }
     },
 

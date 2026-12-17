@@ -377,6 +377,10 @@ const API = {
         });
     },
 
+    async getWahaLogs() {
+        return this.request('/api/settings/waha/logs');
+    },
+
     async updateProfile(profileData) {
         const data = await this.request('/api/users/profile', {
             method: 'PUT',
