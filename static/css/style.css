@@ -941,6 +941,37 @@ tr:hover td {
 }
 
 /* Login Portal */
+/* Brand Logo Variants (Login / Sidebar / Light & Dark Theme) */
+.brand-logo-login {
+    height: 86px;
+    width: auto;
+    object-fit: contain;
+    display: block;
+    margin: 0 auto 12px;
+}
+
+.brand-logo-sidebar {
+    width: 34px;
+    height: 34px;
+    border-radius: var(--radius-md);
+    object-fit: contain;
+    flex-shrink: 0;
+}
+
+html[data-theme="light"] .brand-logo-dark {
+    display: none;
+}
+
+html:not([data-theme="light"]) .brand-logo-light {
+    display: none;
+}
+
+@media (max-width: 576px) {
+    .brand-logo-login {
+        height: 70px;
+    }
+}
+
 .login-container {
     display: flex;
     min-height: 100vh;
