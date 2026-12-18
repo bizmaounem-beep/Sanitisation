@@ -451,7 +451,9 @@ def index_page():
 
 @app.route('/static/uploads/<path:filename>')
 def serve_uploads(filename):
-    return send_from_directory('static/uploads', filename)
+    resp = send_from_directory('static/uploads', filename, max_age=31536000)
+    resp.headers['Cache-Control'] = 'public, max-age=31536000, immutable'
+    return resp
 
 # --- Auth API ---
 @app.route('/api/auth/login', methods=['POST'])
@@ -816,7 +818,7 @@ def _sync_user_sessions(db, user_id, updated_user_data):
 
 
 @app.route('/api/auth/coordinator_forgot', methods=['POST'])
-@limiter.limit('3 per 15 minutes')
+@limiter.limit('10 per 15 minutes')
 def auth_coordinator_forgot():
     """Send a cryptographically secure, hashed 6-digit OTP (10-min expiry) to a Coordinator's Gmail and/or WhatsApp."""
     import secrets
@@ -847,25 +849,38 @@ def auth_coordinator_forgot():
     lang = user['language'] or 'en'
 
     sent_channels = []
-    if channel in ('both', 'email') and user['email']:
-        email_cfg = load_email_settings(db)
-        if email_cfg.get('smtp_enabled') == '1' and email_cfg.get('smtp_email') and email_cfg.get('smtp_password'):
-            subj, body = build_recovery_otp_email(lang, user['username'], otp, expires_minutes=10)
-            ok, detail = send_email_tls(email_cfg, user['email'], subj, body)
-            if ok:
-                sent_channels.append('email')
+    errors = []
+    if channel in ('both', 'email'):
+        if user['email']:
+            email_cfg = load_email_settings(db)
+            if email_cfg.get('smtp_enabled') == '1' and email_cfg.get('smtp_email') and email_cfg.get('smtp_password'):
+                subj, body = build_recovery_otp_email(lang, user['username'], otp, expires_minutes=10)
+                ok, detail = send_email_tls(email_cfg, user['email'], subj, body)
+                if ok:
+                    sent_channels.append('email')
+                else:
+                    logger.warning('Coordinator recovery email failed for %s: %s', user['username'], detail)
+                    errors.append(detail)
             else:
-                logger.warning('Coordinator recovery email failed for %s: %s', user['username'], detail)
+                errors.append('Gmail SMTP is not enabled/configured in My Profile -> Coordinator Gmail Recovery.')
+        elif channel == 'email':
+            errors.append('No Gmail address is saved on this account.')
 
-    if channel in ('both', 'whatsapp') and user['phone']:
-        waha_cfg = load_waha_settings(db)
-        if waha_cfg.get('waha_enabled') == '1':
-            wa_msg = build_recovery_otp_whatsapp(lang, user['username'], otp, expires_minutes=10)
-            ok, detail = send_whatsapp_text(waha_cfg, user['phone'], wa_msg)
-            if ok:
-                sent_channels.append('whatsapp')
+    if channel in ('both', 'whatsapp'):
+        if user['phone']:
+            waha_cfg = load_waha_settings(db)
+            if waha_cfg.get('waha_enabled') == '1':
+                wa_msg = build_recovery_otp_whatsapp(lang, user['username'], otp, expires_minutes=10)
+                ok, detail = send_whatsapp_text(waha_cfg, user['phone'], wa_msg)
+                if ok:
+                    sent_channels.append('whatsapp')
+                else:
+                    logger.warning('Coordinator recovery WhatsApp failed for %s: %s', user['username'], detail)
+                    errors.append(detail)
             else:
-                logger.warning('Coordinator recovery WhatsApp failed for %s: %s', user['username'], detail)
+                errors.append('WhatsApp (WAHA) notifications are not enabled.')
+        elif channel == 'whatsapp':
+            errors.append('No WhatsApp phone number is saved on this account.')
 
     if sent_channels:
         db.execute(
@@ -877,8 +892,10 @@ def auth_coordinator_forgot():
             f"6-digit hashed OTP dispatched via {', '.join(sent_channels)}"
         )
         db.commit()
+        return jsonify({'message': generic_msg}), 200
 
-    return jsonify({'message': generic_msg}), 200
+    err_detail = ' '.join(errors) if errors else 'No recovery email or WhatsApp channel is configured for this account.'
+    return jsonify({'message': err_detail}), 400
 
 
 @app.route('/api/auth/coordinator_reset', methods=['POST'])

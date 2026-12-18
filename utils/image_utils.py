@@ -110,6 +110,31 @@ def save_base64_image(base64_str: str, prefix: str) -> str | None:
             logger.warning('Image upload rejected: unrecognized or disallowed file type')
             return None
 
+        # Optimize & resize oversized photos (e.g. 4000x3000 phone camera shots -> max 1400px)
+        if ext in ('jpg', 'png', 'webp') and len(img_data) > 40 * 1024:
+            try:
+                import io
+                from PIL import Image, ImageOps
+                im = Image.open(io.BytesIO(img_data))
+                im = ImageOps.exif_transpose(im)
+                max_dim = 1400
+                if im.width > max_dim or im.height > max_dim:
+                    im.thumbnail((max_dim, max_dim), Image.LANCZOS)
+                buf = io.BytesIO()
+                if ext == 'jpg':
+                    if im.mode not in ('RGB', 'L'):
+                        im = im.convert('RGB')
+                    im.save(buf, format='JPEG', quality=80, optimize=True)
+                elif ext == 'webp':
+                    im.save(buf, format='WEBP', quality=80, method=6)
+                else:
+                    im.save(buf, format='PNG', optimize=True)
+                optimized = buf.getvalue()
+                if len(optimized) < len(img_data):
+                    img_data = optimized
+            except Exception as opt_err:
+                logger.debug('Image optimization skipped: %s', opt_err)
+
         # Sanitize prefix (no slashes, no dots)
         safe_prefix = ''.join(c for c in prefix if c.isalnum() or c == '_')[:20]
 

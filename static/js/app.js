@@ -3549,7 +3549,7 @@ const App = {
                         <div style="margin-top:12px; display:flex; flex-direction:column; gap:6px;">
                             <span class="task-meta-item" style="font-size:12px; color:var(--text-secondary);">${Icons.mapPin(13)} <span data-i18n="place_to_clean">Place to clean</span></span>
                             <div style="position:relative; width:120px; height:80px; border-radius:6px; overflow:hidden; border:1px solid var(--border-color); background: var(--bg-deep); cursor:pointer;" onclick="App.showImageZoomModal('/static/uploads/${this.escapeHTML(t.photo_location)}')">
-                                <img src="/static/uploads/${this.escapeHTML(t.photo_location)}" style="width:100%; height:100%; object-fit:cover;">
+                                <img src="/static/uploads/${this.escapeHTML(t.photo_location)}" loading="lazy" decoding="async" style="width:100%; height:100%; object-fit:cover;">
                             </div>
                         </div>
                     ` : '';
@@ -3652,7 +3652,7 @@ const App = {
                         <div style="margin-top:12px; display:flex; flex-direction:column; gap:6px;">
                             <span class="task-meta-item" style="font-size:12px; color:var(--text-secondary);">${Icons.mapPin(13)} <span data-i18n="place_to_clean">Place to clean</span></span>
                             <div style="position:relative; width:120px; height:80px; border-radius:6px; overflow:hidden; border:1px solid var(--border-color); background: var(--bg-deep); cursor:pointer;" onclick="App.showImageZoomModal('/static/uploads/${this.escapeHTML(t.photo_location)}')">
-                                <img src="/static/uploads/${this.escapeHTML(t.photo_location)}" style="width:100%; height:100%; object-fit:cover;">
+                                <img src="/static/uploads/${this.escapeHTML(t.photo_location)}" loading="lazy" decoding="async" style="width:100%; height:100%; object-fit:cover;">
                             </div>
                         </div>
                     ` : '';
@@ -4067,11 +4067,46 @@ const App = {
         const file = input.files[0];
         if (!file) return;
 
+        const applyResult = (dataUrl) => {
+            const imgEl = document.getElementById(imgElementId);
+            const dataEl = document.getElementById(dataFieldId);
+            if (imgEl) {
+                imgEl.src = dataUrl;
+                imgEl.style.display = 'block';
+            }
+            if (dataEl) dataEl.value = dataUrl;
+        };
+
         const reader = new FileReader();
         reader.onload = (e) => {
-            document.getElementById(imgElementId).src = e.target.result;
-            document.getElementById(imgElementId).style.display = 'block';
-            document.getElementById(dataFieldId).value = e.target.result; // base64 string
+            const rawUrl = e.target.result;
+            const img = new Image();
+            img.onload = () => {
+                try {
+                    const maxDim = 1280;
+                    let w = img.naturalWidth || img.width;
+                    let h = img.naturalHeight || img.height;
+                    if (w > maxDim || h > maxDim) {
+                        const scale = Math.min(maxDim / w, maxDim / h);
+                        w = Math.max(1, Math.round(w * scale));
+                        h = Math.max(1, Math.round(h * scale));
+                    }
+                    const canvas = document.createElement('canvas');
+                    canvas.width = w;
+                    canvas.height = h;
+                    const ctx = canvas.getContext('2d');
+                    ctx.drawImage(img, 0, 0, w, h);
+                    let compressed = canvas.toDataURL('image/webp', 0.78);
+                    if (!compressed.startsWith('data:image/webp')) {
+                        compressed = canvas.toDataURL('image/jpeg', 0.8);
+                    }
+                    applyResult(compressed.length < rawUrl.length ? compressed : rawUrl);
+                } catch (_) {
+                    applyResult(rawUrl);
+                }
+            };
+            img.onerror = () => applyResult(rawUrl);
+            img.src = rawUrl;
         };
         reader.readAsDataURL(file);
     },
