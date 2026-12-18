@@ -21,8 +21,9 @@ services:
     environment:
       - WHATSAPP_DEFAULT_ENGINE=WEBJS
       - WAHA_DASHBOARD_ENABLED=true
-      # Optional: set a strong API key and enter the same value in the app's WAHA Settings UI
-      # - WAHA_API_KEY=change-me-to-a-random-secret
+      - WHATSAPP_RESTART_ALL_SESSIONS=True
+      # Fixed API key so WAHA never generates a new random key on restart/reboot
+      - WAHA_API_KEY=${WAHA_API_KEY:-sanitation-waha-secret-2026}
     volumes:
       - waha_sessions:/app/.sessions
 
