@@ -421,9 +421,8 @@ const App = {
                         </div>
                     </div>
                     <div class="login-header">
-                        <div style="display: flex; justify-content: center; margin-bottom: 16px;">
-                            <div class="sidebar-logo">${Icons.audit(18)}</div>
-                        </div>
+                        <img src="/static/img/logo-dark.png?v=2.9.0" alt="iSHM" class="brand-logo-login brand-logo-dark">
+                        <img src="/static/img/logo-light.png?v=2.9.0" alt="iSHM" class="brand-logo-login brand-logo-light">
                         <h2 data-i18n="login_title">Facility Access Portal</h2>
                         <p data-i18n="app_subtitle" style="color: var(--text-secondary); font-size: 13px; margin-top: 4px;">Industrial Operations & Traceability</p>
                     </div>
@@ -745,7 +744,7 @@ const App = {
                 <!-- Sidebar Menu -->
                 <aside class="sidebar" id="app-sidebar">
                     <div class="sidebar-brand">
-                        <div class="sidebar-logo">${Icons.audit(16)}</div>
+                        <img src="/static/img/icon-192.png?v=2.9.0" alt="iSHM" class="brand-logo-sidebar">
                         <h2 data-i18n="app_title">Sanitation System</h2>
                     </div>
 
