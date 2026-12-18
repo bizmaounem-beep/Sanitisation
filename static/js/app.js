@@ -449,23 +449,17 @@ const App = {
             
             <div id="toast-container" class="toast-container"></div>
 
-            <!-- Account Recovery modal -->
+            <!-- Account Recovery modal (Clean step-by-step flow) -->
             <div class="modal-backdrop" id="recovery-modal" style="display: none;">
-                <div class="glass-panel modal-content">
+                <div class="glass-panel modal-content" style="max-width: 460px;">
                     <div class="modal-header">
                         <h3 data-i18n="recovery_title">Account Recovery</h3>
                         <button class="modal-close" onclick="document.getElementById('recovery-modal').style.display='none'">&times;</button>
                     </div>
 
-                    <!-- Mode switcher: Staff vs Coordinator Self-Recovery -->
-                    <div style="display:flex; gap:8px; margin-bottom:16px;">
-                        <button type="button" id="rec-tab-staff" class="btn btn-primary btn-sm" style="flex:1;" onclick="App.toggleRecoveryStep('request')" data-i18n="staff_recovery_tab">Staff (Reset Code)</button>
-                        <button type="button" id="rec-tab-coord" class="btn btn-secondary btn-sm" style="flex:1;" onclick="App.toggleRecoveryStep('coordinator')" data-i18n="coord_recovery_tab">Coordinator (Gmail / WhatsApp)</button>
-                    </div>
-
-                    <!-- Coordinator Self-Recovery (Gmail / WhatsApp 6-digit OTP) -->
-                    <div id="recovery-step-coordinator" style="display: none;">
-                        <form onsubmit="App.handleCoordinatorSendOtp(event)" style="margin-bottom:16px; padding-bottom:16px; border-bottom:1px solid var(--border-color);">
+                    <!-- Step 1 (Default): Request 6-digit OTP via Gmail / WhatsApp -->
+                    <div id="recovery-step-coordinator">
+                        <form onsubmit="App.handleCoordinatorSendOtp(event)">
                             <div class="form-group">
                                 <label data-i18n="coord_recovery_id_label">Username or Gmail</label>
                                 <input type="text" id="coord-rec-identifier" class="form-control" dir="ltr" required placeholder="username / name@gmail.com">
@@ -478,9 +472,22 @@ const App = {
                                     <option value="whatsapp" data-i18n="coord_recovery_whatsapp">WhatsApp only</option>
                                 </select>
                             </div>
-                            <button type="submit" class="btn btn-primary" style="width:100%;" data-i18n="btn_send_otp">Send 6-Digit Code</button>
+                            <button type="submit" class="btn btn-primary" style="width:100%; margin-top:4px;" data-i18n="btn_send_otp">Send 6-Digit Code</button>
                         </form>
+                        <div style="display:flex; flex-direction:column; align-items:center; gap:8px; margin-top:16px;">
+                            <a href="#" class="sidebar-link" style="display:inline-flex; font-size:13px;" data-i18n="recovery_have_otp" onclick="App.toggleRecoveryStep('coordinator-reset')">Already have a 6-digit code?</a>
+                            <a href="#" class="sidebar-link" style="display:inline-flex; font-size:12px; color:var(--text-muted);" data-i18n="recovery_use_manual" onclick="App.toggleRecoveryStep('request')">Use manual admin reset code</a>
+                        </div>
+                    </div>
+
+                    <!-- Step 2: Enter 6-digit OTP & New Password -->
+                    <div id="recovery-step-coordinator-reset" style="display: none;">
+                        <p style="margin-bottom:14px; font-size:13px; color:var(--text-secondary); line-height:1.5;" data-i18n="recovery_otp_prompt">Enter the 6-digit code sent to your Gmail or WhatsApp and set a new password.</p>
                         <form onsubmit="App.handleCoordinatorResetPassword(event)">
+                            <div class="form-group">
+                                <label data-i18n="coord_recovery_id_label">Username or Gmail</label>
+                                <input type="text" id="coord-rec-identifier-confirm" class="form-control" dir="ltr" required placeholder="username / name@gmail.com">
+                            </div>
                             <div class="form-group">
                                 <label data-i18n="otp_code_label">6-Digit Verification Code</label>
                                 <input type="text" id="coord-rec-otp" class="form-control mono-num" dir="ltr" inputmode="numeric" maxlength="6" required placeholder="000000">
@@ -493,12 +500,15 @@ const App = {
                                 <label data-i18n="confirm_new_password">Confirm New Password</label>
                                 <input type="password" id="coord-rec-confirm-pwd" class="form-control" minlength="8" required>
                             </div>
-                            <button type="submit" class="btn btn-primary" style="width:100%;" data-i18n="btn_reset_password">Reset Password</button>
+                            <button type="submit" class="btn btn-primary" style="width:100%; margin-top:4px;" data-i18n="btn_reset_password">Reset Password</button>
                         </form>
+                        <div style="text-align:center; margin-top:14px;">
+                            <a href="#" class="sidebar-link" style="display:inline-flex; font-size:13px;" data-i18n="recovery_back_resend" onclick="App.toggleRecoveryStep('coordinator')">Back / Resend code</a>
+                        </div>
                     </div>
                     
-                    <!-- Step 1: Submit Reset Request -->
-                    <div id="recovery-step-request">
+                    <!-- Manual Reset Step 1: Submit Reset Request -->
+                    <div id="recovery-step-request" style="display: none;">
                         <form onsubmit="App.handleRequestReset(event)">
                             <div class="form-group">
                                 <label data-i18n="username">Username</label>
@@ -509,8 +519,9 @@ const App = {
                                 <input type="text" id="recover-req-name" class="form-control" required data-i18n-placeholder="recovery_name_placeholder" placeholder="Full Name">
                             </div>
                             <button type="submit" class="btn btn-primary" style="width: 100%; margin-top: 12px;" data-i18n="btn_submit_request">Submit Reset Request</button>
-                            <div style="text-align: center; margin-top: 16px;">
-                                <a href="#" class="sidebar-link" style="display:inline-flex; font-size: 14px;" data-i18n="btn_have_reset_code" onclick="App.toggleRecoveryStep('verify')">I have a Reset Code</a>
+                            <div style="display:flex; flex-direction:column; align-items:center; gap:8px; margin-top: 16px;">
+                                <a href="#" class="sidebar-link" style="display:inline-flex; font-size: 13px;" data-i18n="btn_have_reset_code" onclick="App.toggleRecoveryStep('verify')">I have a Reset Code</a>
+                                <a href="#" class="sidebar-link" style="display:inline-flex; font-size: 12px; color:var(--text-muted);" data-i18n="recovery_use_otp" onclick="App.toggleRecoveryStep('coordinator')">Use Gmail / WhatsApp code instead</a>
                             </div>
                         </form>
                     </div>
@@ -584,6 +595,7 @@ const App = {
         try {
             const res = await API.coordinatorForgotPassword(identifier, channel);
             this.showToast(res.message || i18n.t('toast_otp_sent'), 'success');
+            this.toggleRecoveryStep('coordinator-reset');
         } catch (err) {
             this.showToast(err.message, 'error');
         }
@@ -591,7 +603,11 @@ const App = {
 
     async handleCoordinatorResetPassword(e) {
         e.preventDefault();
-        const identifier = (document.getElementById('coord-rec-identifier')?.value || '').trim();
+        const identifier = (
+            document.getElementById('coord-rec-identifier-confirm')?.value ||
+            document.getElementById('coord-rec-identifier')?.value ||
+            ''
+        ).trim();
         const otp = (document.getElementById('coord-rec-otp')?.value || '').trim();
         const pwd = document.getElementById('coord-rec-new-pwd')?.value || '';
         const confirmPwd = document.getElementById('coord-rec-confirm-pwd')?.value || '';
@@ -621,16 +637,16 @@ const App = {
 
     showRecoveryModal() {
         document.getElementById('recovery-modal').style.display = 'flex';
-        this.toggleRecoveryStep('request');
+        this.toggleRecoveryStep('coordinator');
 
         // Clear all fields
-        document.getElementById('recover-req-username').value = '';
-        document.getElementById('recover-req-name').value = '';
-        document.getElementById('recover-username').value = '';
-        document.getElementById('recover-name').value = '';
-        document.getElementById('recover-reset-code').value = '';
-        document.getElementById('recover-new-password').value = '';
-        document.getElementById('recover-confirm-password').value = '';
+        ['coord-rec-identifier', 'coord-rec-identifier-confirm', 'coord-rec-otp',
+         'coord-rec-new-pwd', 'coord-rec-confirm-pwd', 'recover-req-username',
+         'recover-req-name', 'recover-username', 'recover-name',
+         'recover-reset-code', 'recover-new-password', 'recover-confirm-password'].forEach(id => {
+            const el = document.getElementById(id);
+            if (el) el.value = '';
+        });
         i18n.translateDOM();
     },
 
@@ -639,36 +655,28 @@ const App = {
         const ver = document.getElementById('recovery-step-verify');
         const pwd = document.getElementById('recovery-step-password');
         const coord = document.getElementById('recovery-step-coordinator');
-        const tabStaff = document.getElementById('rec-tab-staff');
-        const tabCoord = document.getElementById('rec-tab-coord');
+        const coordReset = document.getElementById('recovery-step-coordinator-reset');
 
-        if (req) req.style.display = 'none';
-        if (ver) ver.style.display = 'none';
-        if (pwd) pwd.style.display = 'none';
-        if (coord) coord.style.display = 'none';
+        [req, ver, pwd, coord, coordReset].forEach(el => {
+            if (el) el.style.display = 'none';
+        });
 
         if (step === 'coordinator') {
             if (coord) coord.style.display = 'block';
-            if (tabStaff) tabStaff.className = 'btn btn-secondary btn-sm';
-            if (tabCoord) tabCoord.className = 'btn btn-primary btn-sm';
-            return;
-        }
-        if (tabStaff) tabStaff.className = 'btn btn-primary btn-sm';
-        if (tabCoord) tabCoord.className = 'btn btn-secondary btn-sm';
-
-        if (step === 'request') {
+        } else if (step === 'coordinator-reset') {
+            if (coordReset) coordReset.style.display = 'block';
+            const srcId = (document.getElementById('coord-rec-identifier')?.value || '').trim();
+            const dstEl = document.getElementById('coord-rec-identifier-confirm');
+            if (dstEl && srcId && !dstEl.value) dstEl.value = srcId;
+        } else if (step === 'request') {
             if (req) req.style.display = 'block';
         } else if (step === 'verify') {
             if (ver) ver.style.display = 'block';
-
-            // Auto-populate verification username/name from request if they filled it out
             const reqUser = document.getElementById('recover-req-username').value;
             const reqName = document.getElementById('recover-req-name').value;
             if (reqUser) document.getElementById('recover-username').value = reqUser;
             if (reqName) document.getElementById('recover-name').value = reqName;
         }
-        const stepPassword = document.getElementById('recovery-step-password');
-        if (stepPassword) stepPassword.style.display = 'none';
         i18n.translateDOM();
     },
 
