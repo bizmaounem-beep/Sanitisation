@@ -2389,8 +2389,8 @@ const App = {
                             <!-- FR Tab -->
                             <div id="proto-tab-fr">
                                 <div class="form-group">
-                                    <label>Nom du protocole (FR) <span style="color:var(--danger)">*</span></label>
-                                    <input type="text" id="proto-name-fr" class="form-control" placeholder="ex: Désinfection quotidienne à l'alcool" required>
+                                    <label>Nom du protocole (FR)</label>
+                                    <input type="text" id="proto-name-fr" class="form-control" placeholder="ex: Désinfection quotidienne à l'alcool">
                                 </div>
                                 <div class="form-group">
                                     <label>Description (Français)</label>
@@ -2402,7 +2402,7 @@ const App = {
                                         <button type="button" class="btn btn-secondary" style="padding:4px 8px; font-size:12px;" onclick="App.addProtocolStepInput('fr')">+ Ajouter étape</button>
                                     </div>
                                     <div id="protocol-steps-fr-container" style="margin-top:8px; display:flex; flex-direction:column; gap:8px;">
-                                        <input type="text" class="form-control proto-step-fr-input" required placeholder="Étape 1">
+                                        <input type="text" class="form-control proto-step-fr-input" placeholder="Étape 1">
                                     </div>
                                 </div>
                             </div>
@@ -2472,6 +2472,7 @@ const App = {
         `;
 
         await this.loadProtocolsDataAndRender();
+        this.switchProtoTab(['fr', 'en', 'ar'].includes(i18n.currentLang) ? i18n.currentLang : 'en');
         i18n.translateDOM();
     },
 
@@ -2554,11 +2555,13 @@ const App = {
                 const hasFr = !!(p.name_fr);
                 const hasEn = !!(p.name);
                 const hasAr = !!(p.name_ar);
-                // Follow the active UI language if available on this protocol, else fallback cleanly
-                const appLang = i18n.currentLang || 'en';
-                const defaultLang = (appLang === 'ar' && hasAr) ? 'ar'
-                    : (appLang === 'fr' && hasFr) ? 'fr'
-                    : (appLang === 'en' && hasEn) ? 'en'
+                // Follow saved card language or active UI language if available on this protocol
+                let savedCardLangs = {};
+                try { savedCardLangs = JSON.parse(localStorage.getItem('sms_proto_card_langs') || '{}'); } catch (_) {}
+                const preferredLang = savedCardLangs[p.id] || i18n.currentLang || 'en';
+                const defaultLang = (preferredLang === 'ar' && hasAr) ? 'ar'
+                    : (preferredLang === 'fr' && hasFr) ? 'fr'
+                    : (preferredLang === 'en' && hasEn) ? 'en'
                     : (hasFr ? 'fr' : (hasEn ? 'en' : 'ar'));
                 const cardDir = defaultLang === 'ar' ? 'rtl' : 'ltr';
 
@@ -2642,6 +2645,11 @@ const App = {
         const card = document.getElementById(`proto-card-${protoId}`);
         if (!card) return;
         card.dataset.activeLang = lang;
+        try {
+            const saved = JSON.parse(localStorage.getItem('sms_proto_card_langs') || '{}');
+            saved[protoId] = lang;
+            localStorage.setItem('sms_proto_card_langs', JSON.stringify(saved));
+        } catch (_) {}
         const isRtl = lang === 'ar';
 
         // Update title
@@ -2684,31 +2692,29 @@ const App = {
         const id = document.getElementById('proto-id').value;
         const estimated_duration = document.getElementById('proto-duration').value;
 
-        // French (required)
+        // French
         const name_fr = (document.getElementById('proto-name-fr')?.value || '').trim();
         const description_fr = (document.getElementById('proto-desc-fr')?.value || '').trim();
-        const steps_fr = Array.from(document.querySelectorAll('.proto-step-fr-input')).map(i => i.value).filter(v => v.trim());
+        const steps_fr = Array.from(document.querySelectorAll('.proto-step-fr-input')).map(i => i.value.trim()).filter(Boolean);
 
-        // English (optional — kept as legacy 'name'/'steps' for DB compat)
+        // English
         const name = (document.getElementById('proto-name')?.value || '').trim();
         const description = (document.getElementById('proto-desc')?.value || '').trim();
-        const steps = Array.from(document.querySelectorAll('.proto-step-input')).map(i => i.value).filter(v => v.trim());
+        const steps = Array.from(document.querySelectorAll('.proto-step-input')).map(i => i.value.trim()).filter(Boolean);
 
-        // Arabic (optional)
+        // Arabic
         const name_ar = (document.getElementById('proto-name-ar')?.value || '').trim();
         const description_ar = (document.getElementById('proto-desc-ar')?.value || '').trim();
-        const steps_ar = Array.from(document.querySelectorAll('.proto-step-ar-input')).map(i => i.value).filter(v => v.trim());
+        const steps_ar = Array.from(document.querySelectorAll('.proto-step-ar-input')).map(i => i.value.trim()).filter(Boolean);
 
-        if (!name_fr || !steps_fr.length || !estimated_duration) {
+        const canonicalName = name || name_fr || name_ar;
+        const canonicalDesc = description || description_fr || description_ar;
+        const canonicalSteps = steps.length ? steps : (steps_fr.length ? steps_fr : steps_ar);
+
+        if (!canonicalName || !canonicalSteps.length || !estimated_duration) {
             this.showToast(i18n.t('toast_protocol_required_fr'), 'error');
-            this.switchProtoTab('fr');
             return;
         }
-
-        // Use French as the canonical English fallback if English tab is blank
-        const canonicalName = name || name_fr;
-        const canonicalDesc = description || description_fr;
-        const canonicalSteps = steps.length ? steps : steps_fr;
 
         const requirements = [];
         document.querySelectorAll('#protocol-reqs-container > div').forEach(div => {
@@ -2720,7 +2726,7 @@ const App = {
         const payload = {
             name: canonicalName, description: canonicalDesc, steps: canonicalSteps,
             estimated_duration,
-            name_fr, description_fr, steps_fr,
+            name_fr: name_fr || null, description_fr: description_fr || null, steps_fr: steps_fr.length ? steps_fr : [],
             name_ar: name_ar || null, description_ar: description_ar || null, steps_ar: steps_ar.length ? steps_ar : [],
             requirements
         };
@@ -2789,10 +2795,10 @@ const App = {
         document.getElementById('protocol-form-title').setAttribute('data-i18n', 'btn_edit');
         document.getElementById('proto-submit-btn').setAttribute('data-i18n', 'btn_save');
 
-        // Open panel and switch to FR tab
+        // Open panel and switch to the active UI language tab
         const panel = document.getElementById('add-protocol-panel');
         if (panel && panel.style.display === 'none') this.toggleAddProtocolPanel();
-        this.switchProtoTab('fr');
+        this.switchProtoTab(['fr', 'en', 'ar'].includes(i18n.currentLang) ? i18n.currentLang : 'en');
 
         i18n.translateDOM();
     },
