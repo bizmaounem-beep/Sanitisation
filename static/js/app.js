@@ -4503,6 +4503,23 @@ const App = {
                                 <input type="text" id="waha-country-code" class="form-control" dir="ltr" placeholder="212">
                             </div>
                         </div>
+                        <div class="form-grid-2">
+                            <div class="form-group" style="margin-bottom:12px;">
+                                <label data-i18n="waha_worker_lang_label">Worker / Team Message Language</label>
+                                <select id="waha-worker-lang" class="form-control">
+                                    <option value="auto" data-i18n="waha_worker_lang_auto">Auto (Each User's Language)</option>
+                                    <option value="en">English</option>
+                                    <option value="fr">Français</option>
+                                    <option value="ar">العربية</option>
+                                </select>
+                            </div>
+                            <div class="form-group" style="margin-bottom:12px; display:flex; align-items:flex-end;">
+                                <label class="step-checklist-item" style="margin:0; width:100%;">
+                                    <input type="checkbox" id="waha-send-images" class="step-checklist-checkbox">
+                                    <span data-i18n="waha_send_images_label" style="color:var(--text-primary);">Include task photo in WhatsApp messages</span>
+                                </label>
+                            </div>
+                        </div>
                         <div class="form-group" style="margin-bottom:16px;">
                             <label data-i18n="waha_events_label">Notification Events</label>
                             <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap:8px; margin-top:4px;">
@@ -4545,12 +4562,18 @@ const App = {
                         <span data-i18n="waha_qr_placeholder">Click "Start Session" then "Show QR Code" to pair WhatsApp</span>
                     </div>
                     <div style="border-top:1px solid var(--border-color); padding-top:16px; display:flex; flex-direction:column; gap:8px;">
-                        <div style="display:flex; gap:8px; flex-wrap:wrap;">
-                            <input type="tel" id="waha-test-phone" class="form-control" dir="ltr" style="flex:1; min-width:160px;" data-i18n="waha_test_placeholder" placeholder="+212600000000">
+                        <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+                            <input type="tel" id="waha-test-phone" class="form-control" dir="ltr" style="flex:1; min-width:150px;" data-i18n="waha_test_placeholder" placeholder="+212600000000">
+                            <button type="button" class="btn btn-secondary btn-sm" onclick="document.getElementById('waha-test-img-file').click()">
+                                ${Icons.camera(14)} <span data-i18n="waha_test_attach_img">Attach Photo</span>
+                            </button>
                             <button type="button" class="btn btn-secondary btn-sm" onclick="App.handleSendWahaTest()">
                                 ${Icons.send(14)} <span data-i18n="waha_btn_test">Send Test</span>
                             </button>
                         </div>
+                        <input type="file" id="waha-test-img-file" style="display:none;" accept="image/*" onchange="App.handlePhotoUpload(this, 'waha-test-img-preview', 'waha-test-img-data')">
+                        <input type="hidden" id="waha-test-img-data">
+                        <img id="waha-test-img-preview" style="display:none; max-height:80px; width:auto; border-radius:6px; border:1px solid var(--border-color); object-fit:cover; align-self:flex-start;">
                     </div>
                 </div>
             </div>
@@ -4778,6 +4801,8 @@ const App = {
             setChk('waha-ev-submitted', s.waha_notify_submitted);
             setChk('waha-ev-validated', s.waha_notify_validated);
             setChk('waha-ev-low-stock', s.waha_notify_low_stock);
+            setVal('waha-worker-lang', s.waha_worker_lang || 'auto');
+            setChk('waha-send-images', s.waha_send_images !== false);
             setVal('waha-group-id', s.waha_group_id || '');
             setVal('waha-group-lang', s.waha_group_lang || 'en');
             setChk('waha-group-assigned', s.waha_group_assigned);
@@ -4881,6 +4906,8 @@ const App = {
             waha_notify_submitted: document.getElementById('waha-ev-submitted').checked,
             waha_notify_validated: document.getElementById('waha-ev-validated').checked,
             waha_notify_low_stock: document.getElementById('waha-ev-low-stock').checked,
+            waha_worker_lang: document.getElementById('waha-worker-lang')?.value || 'auto',
+            waha_send_images: Boolean(document.getElementById('waha-send-images')?.checked),
             waha_group_id: (document.getElementById('waha-group-id')?.value || '').trim(),
             waha_group_lang: document.getElementById('waha-group-lang')?.value || 'en',
             waha_group_assigned: Boolean(document.getElementById('waha-group-assigned')?.checked),
@@ -4930,8 +4957,9 @@ const App = {
             this.showToast(i18n.t('toast_waha_enter_phone'), 'warning');
             return;
         }
+        const image = document.getElementById('waha-test-img-data')?.value || null;
         try {
-            const res = await API.sendWahaTest(phone);
+            const res = await API.sendWahaTest(phone, undefined, image);
             this.showToast(res.message || i18n.t('toast_waha_test_sent'), 'success');
             await this.loadWahaDeliveryLogs();
         } catch (err) {

@@ -50,6 +50,8 @@ DEFAULT_WAHA_SETTINGS = {
     'waha_notify_submitted': '1',
     'waha_notify_validated': '1',
     'waha_notify_low_stock': '1',
+    'waha_worker_lang': 'auto',
+    'waha_send_images': '1',
     'waha_group_id': '',
     'waha_group_lang': 'en',
     'waha_group_assigned': '0',
@@ -333,19 +335,96 @@ def send_whatsapp_text(settings: dict, phone: str, text: str) -> tuple[bool, str
         return False, f'Failed ({chat_id}): {e}'
 
 
-def dispatch_whatsapp_messages(settings: dict, recipients_with_messages: list[tuple[str, str]], on_result=None):
-    """Send one or more (phone, text) messages in a background daemon thread."""
+def send_whatsapp_image(settings: dict, phone: str, image_rel_path: str, caption: str) -> tuple[bool, str]:
+    """Send a WhatsApp image with caption via WAHA /api/sendImage, falling back to text if unavailable."""
+    base_url = (settings.get('waha_url') or '').rstrip('/')
+    session = settings.get('waha_session') or 'default'
+    api_key = settings.get('waha_api_key') or ''
+    default_cc = settings.get('waha_default_country_code') or ''
+    chat_id = format_chat_id(phone, default_cc)
+
+    if not base_url:
+        return False, 'WAHA URL is not configured'
+    if not chat_id:
+        return False, f'Invalid or empty recipient phone number ({phone!r})'
+
+    uploads_root = os.path.realpath(
+        os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'static', 'uploads')
+    )
+    rel_clean = (image_rel_path or '').lstrip('/\\')
+    full_path = os.path.realpath(os.path.join(uploads_root, rel_clean))
+    if not rel_clean or not full_path.startswith(uploads_root + os.sep) or not os.path.isfile(full_path):
+        return send_whatsapp_text(settings, phone, caption)
+
+    ext = os.path.splitext(full_path)[1].lower()
+    mime_map = {'.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.gif': 'image/gif'}
+    mime = mime_map.get(ext, 'image/jpeg')
+
+    try:
+        with open(full_path, 'rb') as f:
+            b64_data = base64.b64encode(f.read()).decode('ascii')
+    except Exception as e:
+        logger.warning('Could not read upload %s for WAHA image: %s', full_path, e)
+        return send_whatsapp_text(settings, phone, caption)
+
+    payload = {
+        'session': session,
+        'chatId': chat_id,
+        'caption': caption,
+        'file': {
+            'mimetype': mime,
+            'filename': os.path.basename(full_path),
+            'data': b64_data,
+        },
+    }
+    try:
+        code, _ = _waha_request(
+            f'{base_url}/api/sendImage',
+            method='POST',
+            api_key=api_key,
+            payload=payload,
+            timeout=15,
+        )
+        if 200 <= code < 300:
+            logger.info('WAHA image message sent to %s', chat_id)
+            return True, f'Sent image to {chat_id}'
+        logger.warning('WAHA sendImage returned HTTP %s; falling back to text', code)
+        return send_whatsapp_text(settings, phone, caption)
+    except urllib.error.HTTPError as e:
+        err_body = e.read().decode('utf-8', errors='replace')[:200]
+        logger.warning('WAHA sendImage HTTP %s (%s): %s — falling back to text', e.code, chat_id, err_body)
+        if e.code in (401, 403):
+            return False, f'WAHA HTTP {e.code} ({chat_id}): {err_body}'
+        return send_whatsapp_text(settings, phone, caption)
+    except Exception as e:
+        logger.warning('WAHA sendImage failed for %s: %s — falling back to text', chat_id, e)
+        return send_whatsapp_text(settings, phone, caption)
+
+
+def dispatch_whatsapp_messages(settings: dict, recipients_with_messages: list, on_result=None):
+    """Send one or more (phone, text[, image_rel_path]) messages in a background daemon thread."""
     if settings.get('waha_enabled') != '1':
         return
-    valid = [(p, m) for p, m in recipients_with_messages if p and m]
+    valid = []
+    for item in recipients_with_messages:
+        if not item or len(item) < 2:
+            continue
+        phone, text = item[0], item[1]
+        img_rel = item[2] if len(item) >= 3 else None
+        if phone and text:
+            valid.append((phone, text, img_rel))
     if not valid:
         return
 
     snapshot = dict(settings)
+    send_images = snapshot.get('waha_send_images', '1') == '1'
 
     def _worker():
-        for phone, text in valid:
-            ok, detail = send_whatsapp_text(snapshot, phone, text)
+        for phone, text, img_rel in valid:
+            if send_images and img_rel:
+                ok, detail = send_whatsapp_image(snapshot, phone, img_rel, text)
+            else:
+                ok, detail = send_whatsapp_text(snapshot, phone, text)
             if on_result:
                 try:
                     on_result(phone, ok, detail)

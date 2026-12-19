@@ -1630,6 +1630,14 @@ def _waha_log_callback(actor_id, actor_username, actor_role, event_label):
     return _cb
 
 
+def _resolve_recipient_lang(settings: dict, user_lang: str | None) -> str:
+    """Resolve message language for individual users: override when waha_worker_lang != 'auto'."""
+    override = (settings.get('waha_worker_lang') or 'auto').strip().lower()
+    if override in ('en', 'fr', 'ar'):
+        return override
+    return user_lang if user_lang in ('en', 'fr', 'ar') else 'en'
+
+
 def _notify_low_stock_if_needed(db, item_ids):
     """Send WAHA low-stock alerts to coordinators/supervisors and/or WhatsApp Group for items at or below threshold."""
     if not item_ids:
@@ -1660,7 +1668,8 @@ def _notify_low_stock_if_needed(db, item_ids):
         ).fetchall()
         for item in low_items:
             for r in recipients:
-                msg = build_low_stock_msg(r['language'] or 'en', item['name'], item['stock'], item['min_stock'], item['unit'], custom_template=tpl)
+                lang = _resolve_recipient_lang(settings, r['language'])
+                msg = build_low_stock_msg(lang, item['name'], item['stock'], item['min_stock'], item['unit'], custom_template=tpl)
                 messages.append((r['phone'], msg))
     if send_group:
         for item in low_items:
@@ -1670,7 +1679,7 @@ def _notify_low_stock_if_needed(db, item_ids):
         dispatch_whatsapp_messages(settings, messages, on_result=_waha_log_callback(None, 'system', 'system', 'LOW_STOCK'))
 
 
-def _notify_task_assignment(db, current_user, task_id, protocol_id, node_id, worker_id, supervisor_id, notify_supervisor=False):
+def _notify_task_assignment(db, current_user, task_id, protocol_id, node_id, worker_id, supervisor_id, notify_supervisor=False, photo_path=None):
     """Send WAHA WhatsApp assignment notifications to the assigned executor, supervisor, and/or WhatsApp Group."""
     settings = load_waha_settings(db)
     if settings.get('waha_enabled') != '1':
@@ -1703,9 +1712,9 @@ def _notify_task_assignment(db, current_user, task_id, protocol_id, node_id, wor
     messages = []
     if send_indiv:
         if worker_row and worker_row['phone']:
-            lang = worker_row['language'] or 'en'
+            lang = _resolve_recipient_lang(settings, worker_row['language'])
             msg = build_task_assigned_msg(lang, task_id, _proto_for(lang), n_name, s_name, worker_name=w_name, custom_template=tpl)
-            messages.append((worker_row['phone'], msg))
+            messages.append((worker_row['phone'], msg, photo_path))
         else:
             log_audit(current_user['id'], current_user['username'], current_user['role'], 'WAHA_SKIPPED',
                       f"[TASK_ASSIGNED #{task_id}] Assignee {w_name} has no WhatsApp phone number configured")
@@ -1713,14 +1722,14 @@ def _notify_task_assignment(db, current_user, task_id, protocol_id, node_id, wor
 
         if notify_supervisor and sup_row and str(supervisor_id) != str(worker_id) and str(supervisor_id) != str(current_user['id']):
             if sup_row['phone']:
-                lang = sup_row['language'] or 'en'
+                lang = _resolve_recipient_lang(settings, sup_row['language'])
                 msg = build_task_assigned_msg(lang, task_id, _proto_for(lang), n_name, s_name, worker_name=w_name, custom_template=tpl)
-                messages.append((sup_row['phone'], msg))
+                messages.append((sup_row['phone'], msg, photo_path))
 
     if send_group:
         glang = settings.get('waha_group_lang') or 'en'
         gmsg = build_task_assigned_msg(glang, task_id, _proto_for(glang), n_name, s_name, worker_name=w_name, custom_template=tpl)
-        messages.append((group_id, gmsg))
+        messages.append((group_id, gmsg, photo_path))
 
     if messages:
         dispatch_whatsapp_messages(
@@ -1910,7 +1919,7 @@ def tasks_list_create():
     log_audit(current_user['id'], current_user['username'], current_user['role'], 'CREATE_TASK', f"Assigned protocol {protocol_id} on node {node_id} to user {worker_id} (supervisor {supervisor_id})")
     db.commit()
 
-    _notify_task_assignment(db, current_user, new_task_id, protocol_id, node_id, worker_id, supervisor_id, notify_supervisor=True)
+    _notify_task_assignment(db, current_user, new_task_id, protocol_id, node_id, worker_id, supervisor_id, notify_supervisor=True, photo_path=fn_location)
 
     return jsonify({'message': 'Task created and assigned successfully'})
 
@@ -1996,7 +2005,7 @@ def task_edit_delete(task_id):
     db.commit()
 
     if assignee_changed or supervisor_changed:
-        _notify_task_assignment(db, current_user, task_id, protocol_id, node_id, worker_id, supervisor_id, notify_supervisor=supervisor_changed)
+        _notify_task_assignment(db, current_user, task_id, protocol_id, node_id, worker_id, supervisor_id, notify_supervisor=supervisor_changed, photo_path=final_photo_location)
 
     return jsonify({'message': 'Task updated successfully'})
 
@@ -2138,6 +2147,7 @@ def task_submit(task_id):
                 return proto_row['name_ar']
             return proto_row['name']
 
+        sub_photo = final_after or final_before or task['photo_location']
         messages = []
         if send_indiv_sub:
             recipients = db.execute(
@@ -2147,11 +2157,11 @@ def task_submit(task_id):
                 (task['supervisor_id'],)
             ).fetchall()
             for r in recipients:
-                lang = r['language'] or 'en'
-                messages.append((r['phone'], build_task_submitted_msg(lang, task_id, _proto_sub(lang), n_name, current_user['name'], supervisor_name=s_name, custom_template=tpl)))
+                lang = _resolve_recipient_lang(settings, r['language'])
+                messages.append((r['phone'], build_task_submitted_msg(lang, task_id, _proto_sub(lang), n_name, current_user['name'], supervisor_name=s_name, custom_template=tpl), sub_photo))
         if send_group_sub:
             glang = settings.get('waha_group_lang') or 'en'
-            messages.append((group_id, build_task_submitted_msg(glang, task_id, _proto_sub(glang), n_name, current_user['name'], supervisor_name=s_name, custom_template=tpl)))
+            messages.append((group_id, build_task_submitted_msg(glang, task_id, _proto_sub(glang), n_name, current_user['name'], supervisor_name=s_name, custom_template=tpl), sub_photo))
         if messages:
             dispatch_whatsapp_messages(
                 settings,
@@ -2221,16 +2231,17 @@ def task_validate(task_id):
                 return proto_row['name_ar']
             return proto_row['name']
 
+        val_photo = task['photo_after'] or task['photo_before'] or task['photo_location']
         messages = []
         if send_indiv_val and worker_row and worker_row['phone']:
-            lang = worker_row['language'] or 'en'
+            lang = _resolve_recipient_lang(settings, worker_row['language'])
             msg = build_task_validated_msg(
                 lang, task_id, _proto_val(lang), n_name, bool(approved), rejection_reason,
                 worker_name=w_name,
                 custom_approved_template=settings.get('waha_tpl_validated_approved', ''),
                 custom_rejected_template=settings.get('waha_tpl_validated_rejected', ''),
             )
-            messages.append((worker_row['phone'], msg))
+            messages.append((worker_row['phone'], msg, val_photo))
         if send_group_val:
             glang = settings.get('waha_group_lang') or 'en'
             gmsg = build_task_validated_msg(
@@ -2239,7 +2250,7 @@ def task_validate(task_id):
                 custom_approved_template=settings.get('waha_tpl_validated_approved', ''),
                 custom_rejected_template=settings.get('waha_tpl_validated_rejected', ''),
             )
-            messages.append((group_id, gmsg))
+            messages.append((group_id, gmsg, val_photo))
         if messages:
             dispatch_whatsapp_messages(
                 settings,
@@ -2523,6 +2534,8 @@ def _serialize_waha_settings(s: dict) -> dict:
         'waha_notify_submitted': s['waha_notify_submitted'] == '1',
         'waha_notify_validated': s['waha_notify_validated'] == '1',
         'waha_notify_low_stock': s['waha_notify_low_stock'] == '1',
+        'waha_worker_lang': s.get('waha_worker_lang', 'auto'),
+        'waha_send_images': s.get('waha_send_images', '1') == '1',
         'waha_group_id': s.get('waha_group_id', ''),
         'waha_group_lang': s.get('waha_group_lang', 'en'),
         'waha_group_assigned': s.get('waha_group_assigned', '0') == '1',
@@ -2635,6 +2648,8 @@ def waha_settings_api():
         'waha_notify_submitted': bool(data.get('waha_notify_submitted', True)),
         'waha_notify_validated': bool(data.get('waha_notify_validated', True)),
         'waha_notify_low_stock': bool(data.get('waha_notify_low_stock', True)),
+        'waha_worker_lang': _clean_str(data.get('waha_worker_lang')) if _clean_str(data.get('waha_worker_lang')) in ('auto', 'en', 'fr', 'ar') else 'auto',
+        'waha_send_images': bool(data.get('waha_send_images', True)),
         'waha_group_id': _clean_str(data.get('waha_group_id')),
         'waha_group_lang': _clean_str(data.get('waha_group_lang')) if _clean_str(data.get('waha_group_lang')) in ('en', 'fr', 'ar') else 'en',
         'waha_group_assigned': bool(data.get('waha_group_assigned', False)),
@@ -2727,12 +2742,20 @@ def waha_test_message_api():
     data = _get_json_body()
     phone = _clean_str(data.get('phone'))
     message = _clean_str(data.get('message')) or 'Test message from Sanitation Operations (WAHA connected).'
+    image_b64 = data.get('image') if isinstance(data.get('image'), str) else ''
 
     if not phone:
         return jsonify({'message': 'Recipient WhatsApp phone number is required'}), 400
 
     settings = load_waha_settings(db)
-    ok, detail = send_whatsapp_text(settings, phone, message)
+    if image_b64:
+        from utils.waha_service import send_whatsapp_image
+        rel_fn = save_base64_image(image_b64, 'waha_test')
+        if not rel_fn:
+            return jsonify({'message': 'Invalid or oversized test image'}), 400
+        ok, detail = send_whatsapp_image(settings, phone, rel_fn, message)
+    else:
+        ok, detail = send_whatsapp_text(settings, phone, message)
     log_audit(current_user['id'], current_user['username'], current_user['role'], 'TEST_WAHA_MESSAGE', f"Test WhatsApp to {phone}: {'OK' if ok else detail}")
     db.commit()
     if ok:

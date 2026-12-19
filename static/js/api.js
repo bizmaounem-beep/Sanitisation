@@ -389,10 +389,12 @@ const API = {
         return this.request('/api/settings/waha/qr');
     },
 
-    async sendWahaTest(phone, message) {
+    async sendWahaTest(phone, message, image = null) {
+        const body = { phone, message };
+        if (image) body.image = image;
         return this.request('/api/settings/waha/test', {
             method: 'POST',
-            body: JSON.stringify({ phone, message })
+            body: JSON.stringify(body)
         });
     },
 

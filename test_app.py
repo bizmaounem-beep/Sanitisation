@@ -1384,5 +1384,51 @@ class SanitationSystemTestCase(unittest.TestCase):
         logs = json.loads(self.client.get('/api/audit', headers={'Authorization': f'Bearer {admin_tok}'}).data)
         self.assertTrue(any(l['action'] == 'UPDATE_USER' for l in logs))
 
+    def test_waha_worker_language_and_image_dispatch(self):
+        """Coordinator can override worker WhatsApp language and attach task photos to WhatsApp messages."""
+        from unittest.mock import patch
+
+        admin_tok = json.loads(self.client.post('/api/auth/login', json={'username': 'Admin', 'password': 'Admin2026'}).data)['token']
+        self.client.post('/api/settings/waha/unlock', headers={'Authorization': f'Bearer {admin_tok}'}, json={'password': 'Admin2026'})
+
+        # Set worker1 phone
+        self.client.put('/api/users/3', headers={'Authorization': f'Bearer {admin_tok}'}, json={'phone': '+212600000003'})
+
+        # Configure worker language = 'ar' and waha_send_images = True
+        r_cfg = self.client.put('/api/settings/waha', headers={'Authorization': f'Bearer {admin_tok}'}, json={
+            'waha_enabled': True,
+            'waha_worker_lang': 'ar',
+            'waha_send_images': True,
+        })
+        self.assertEqual(r_cfg.status_code, 200)
+        cfg = json.loads(r_cfg.data)
+        self.assertEqual(cfg['waha_worker_lang'], 'ar')
+        self.assertTrue(cfg['waha_send_images'])
+
+        dummy_png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+        with patch('app.dispatch_whatsapp_messages') as mock_dispatch:
+            r_task = self.client.post('/api/tasks', headers={'Authorization': f'Bearer {admin_tok}'}, json={
+                'node_id': 6, 'protocol_id': 1, 'worker_id': 3, 'photo_location': dummy_png
+            })
+            self.assertEqual(r_task.status_code, 200)
+            self.assertEqual(mock_dispatch.call_count, 1)
+            msg_tuple = mock_dispatch.call_args[0][1][0]
+            self.assertEqual(msg_tuple[0], '+212600000003')
+            # Arabic protocol title/message used even though worker1's profile language is 'en'
+            self.assertIn('مهمة تعقيم جديدة', msg_tuple[1])
+            # Saved photo path attached as 3rd element
+            self.assertIsNotNone(msg_tuple[2])
+            self.assertIn('location_', msg_tuple[2])
+
+        # Test /api/settings/waha/test with attached image calls send_whatsapp_image
+        with patch('utils.waha_service.send_whatsapp_image', return_value=(True, 'Sent image')) as mock_img:
+            r_test = self.client.post('/api/settings/waha/test', headers={'Authorization': f'Bearer {admin_tok}'}, json={
+                'phone': '+212600000003',
+                'message': 'Photo test',
+                'image': dummy_png,
+            })
+            self.assertEqual(r_test.status_code, 200)
+            mock_img.assert_called_once()
+
 if __name__ == '__main__':
     unittest.main()
